@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { Store } from '../src/store.mjs';
 import { RecognitionWorkflow } from '../src/recognition-workflow.mjs';
 import { RecognitionAi } from '../src/recognition-ai.mjs';
-import '../app-source/pickcode/core/load-core.mjs';
 
 const NOW = Date.parse('2026-11-12T09:30:00+08:00'), MINUTE = 60000;
 const unknownEvents = () => [

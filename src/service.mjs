@@ -23,16 +23,24 @@ import { stationKey } from './station-text.mjs';
 import { PickupCompletionAi } from './pickup-completion-ai.mjs';
 import { serverVersion } from './version.mjs';
 import { orderRetention } from './order-retention.mjs';
-import { createAppUpdateHandler } from './app-updates.mjs';
 import { createCookieSyncHandler } from './cookie-sync.mjs';
 import { createInteractionDiagnostics } from './interaction-diagnostics.mjs';
 import { fail, hash, HttpError, onlyKeys, publicUrl, RateLimiter } from './security.mjs';
 
 const PUBLIC = new URL('../public/', import.meta.url);
-const STATIC = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/admin.js', ['admin.js', 'text/javascript; charset=utf-8']], ['/station-admin.js', ['station-admin.js', 'text/javascript; charset=utf-8']], ['/station-admin.css', ['station-admin.css', 'text/css; charset=utf-8']], ['/sync-status.js', ['sync-status.js', 'text/javascript; charset=utf-8']], ['/admin.css', ['admin.css', 'text/css; charset=utf-8']]]);
-STATIC.set('/logistics-admin.js', ['logistics-admin.js', 'text/javascript; charset=utf-8']);
-STATIC.set('/pickup-completion-admin.js', ['pickup-completion-admin.js', 'text/javascript; charset=utf-8']);
-STATIC.set('/station-location.js', ['station-location.js', 'text/javascript; charset=utf-8']);
+const STATIC = new Map([
+  ['/', ['index.html', 'text/html; charset=utf-8']],
+  ['/admin.js', ['admin.js', 'text/javascript; charset=utf-8']],
+  ['/parcels-web.js', ['parcels-web.js', 'text/javascript; charset=utf-8']],
+  ['/parcels-web.css', ['parcels-web.css', 'text/css; charset=utf-8']],
+  ['/station-admin.js', ['station-admin.js', 'text/javascript; charset=utf-8']],
+  ['/station-admin.css', ['station-admin.css', 'text/css; charset=utf-8']],
+  ['/sync-status.js', ['sync-status.js', 'text/javascript; charset=utf-8']],
+  ['/admin.css', ['admin.css', 'text/css; charset=utf-8']],
+  ['/logistics-admin.js', ['logistics-admin.js', 'text/javascript; charset=utf-8']],
+  ['/pickup-completion-admin.js', ['pickup-completion-admin.js', 'text/javascript; charset=utf-8']],
+  ['/station-location.js', ['station-location.js', 'text/javascript; charset=utf-8']],
+]);
 
 async function bodyOf(req) {
   if (!(req.headers['content-type'] || '').startsWith('application/json')) fail(415, 'JSON_REQUIRED', '请使用 application/json');
@@ -47,8 +55,7 @@ function send(res, status, data, extra = {}) {
 }
 
 export function createService({ filename = ':memory:', encryptionKey, adminToken, baseUrl, lanBaseUrl,
-  now = Date.now, collector, fixture = false, scheduler = true, corsOrigins = [], log = console.log, aiRequest, appUpdateDirectory } = {}) {
-  const appUpdates = createAppUpdateHandler({ directory: appUpdateDirectory });
+  now = Date.now, collector, fixture = false, scheduler = true, corsOrigins = [], log = console.log, aiRequest, enableDeviceApi = true } = {}) {
   const origins = new Set(corsOrigins.map(publicUrl));
   const configuration = new AdminConfiguration({ filename, encryptionKey, adminToken, baseUrl, lanBaseUrl, now, log });
   let logisticsRules;
@@ -174,7 +181,7 @@ export function createService({ filename = ':memory:', encryptionKey, adminToken
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Frame-Options', 'DENY');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://*.alicdn.com https://*.360buyimg.com https://*.pddpic.com https://img.yangkeduo.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     try {
       const url = new URL(req.url, configuration.baseUrl || 'http://localhost');
       const path = url.pathname;
@@ -206,7 +213,6 @@ export function createService({ filename = ':memory:', encryptionKey, adminToken
         res.writeHead(204, { 'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE', 'Access-Control-Allow-Headers': 'Authorization, Content-Type, If-None-Match, X-Admin-Token', 'Access-Control-Max-Age': '600' });
         res.end(); return;
       }
-      if (req.url.startsWith('/app-updates') && await appUpdates(req, res)) return;
       if (req.method === 'GET' && STATIC.has(path)) {
         const [file, type] = STATIC.get(path);
         res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' });
@@ -253,19 +259,19 @@ export function createService({ filename = ':memory:', encryptionKey, adminToken
         send(res, 200, await configuration.login(body.password)); return;
       }
 
-      if (path === '/v1/devices' && req.method === 'POST') {
+      if (enableDeviceApi && path === '/v1/devices' && req.method === 'POST') {
         // Never trust a client-provided X-Forwarded-For to partition guessing limits.
         pairingLimit(req);
         const body = await bodyOf(req);
         onlyKeys(body, ['code', 'deviceName']);
         send(res, 201, store.redeem(body.code, body.deviceName)); return;
       }
-      if (path === '/v1/pairing-codes/preview' && req.method === 'POST') {
+      if (enableDeviceApi && path === '/v1/pairing-codes/preview' && req.method === 'POST') {
         pairingLimit(req);
         const body = await bodyOf(req); onlyKeys(body, ['code']);
         send(res, 200, { service: { name: '取件助手', baseUrl: configuration.baseUrl }, ...store.previewPairing(body.code) }); return;
       }
-      if (path === '/v1/pairing-codes' && req.method === 'POST') {
+      if (enableDeviceApi && path === '/v1/pairing-codes' && req.method === 'POST') {
         admin(req);
         const body = await bodyOf(req);
         configuration.authenticate(req.headers['x-admin-token']);
@@ -403,12 +409,43 @@ export function createService({ filename = ':memory:', encryptionKey, adminToken
           const body = await bodyOf(req); configuration.authenticate(req.headers['x-admin-token']);
           send(res, 200, { family: store.saveFamily(body, familyPath[1]) }); return;
         }
-        const devicePath = path.match(/^\/v1\/admin\/devices\/([^/]+)$/);
+        const devicePath = enableDeviceApi ? path.match(/^\/v1\/admin\/devices\/([^/]+)$/) : null;
         if (devicePath && req.method === 'PATCH') {
           const body = await bodyOf(req); configuration.authenticate(req.headers['x-admin-token']);
           send(res, 200, { device: store.updateDevice(devicePath[1], body) }); return;
         }
-        if (path === '/v1/admin/status' && req.method === 'GET') { send(res, 200, { fixture, serverVersion, baseUrl: configuration.baseUrl, lanBaseUrl: configuration.lanBaseUrl, configurationMode: configuration.mode }); return; }
+        if (path === '/v1/admin/parcels' && req.method === 'GET') {
+          const requested = url.searchParams.getAll('accountId').filter(Boolean);
+          requested.forEach(id => { if (!store.account(id)) fail(404, 'NOT_FOUND', '账号不存在'); });
+          const parcels = store.adminParcels(requested.length ? requested : undefined);
+          const syncJobs = Object.fromEntries(store.accounts().map(account => [account.id, jobs.latest(account.id)]).filter(([, job]) => job));
+          send(res, 200, { ...parcels, syncJobs, serverTime: now() }); return;
+        }
+        const adminLogisticsPath = path.match(/^\/v1\/admin\/shipments\/([^/]+)\/logistics$/);
+        if (adminLogisticsPath && req.method === 'GET') {
+          send(res, 200, shipmentDetails(store, store.adminScope(), adminLogisticsPath[1])); return;
+        }
+        if (path === '/v1/admin/operations' && req.method === 'POST') {
+          const body = await bodyOf(req); onlyKeys(body, ['operations']);
+          configuration.authenticate(req.headers['x-admin-token']);
+          send(res, 200, store.adminApplyOperations(body.operations)); return;
+        }
+        if (path === '/v1/admin/accounts/sync' && req.method === 'POST') {
+          const body = await bodyOf(req); onlyKeys(body, ['onlyIfStale']);
+          configuration.authenticate(req.headers['x-admin-token']);
+          if (body.onlyIfStale !== undefined && typeof body.onlyIfStale !== 'boolean') fail(400, 'INVALID_INPUT', 'onlyIfStale 必须是布尔值');
+          const enabledIds = store.accounts().filter(account => account.enabled).map(account => account.id);
+          send(res, 202, { accepted: true, jobs: enabledIds.map(id => jobs.request(id, '', { onlyIfStale: body.onlyIfStale === true })).filter(Boolean).map(record => record.job) }); return;
+        }
+        const adminOrderRefresh = path.match(/^\/v1\/admin\/orders\/([^/]+)\/refresh$/);
+        if (adminOrderRefresh && req.method === 'POST') {
+          onlyKeys(await bodyOf(req), []);
+          configuration.authenticate(req.headers['x-admin-token']);
+          const order = store.order(adminOrderRefresh[1]);
+          if (!order) fail(404, 'NOT_FOUND', '订单不存在');
+          send(res, 202, { accepted: true, jobs: [jobs.request(order.accountId, order.id).job] }); return;
+        }
+        if (path === '/v1/admin/status' && req.method === 'GET') { send(res, 200, { fixture, serverVersion, ...(enableDeviceApi ? {} : { webOnly: true }), baseUrl: configuration.baseUrl, lanBaseUrl: configuration.lanBaseUrl, configurationMode: configuration.mode }); return; }
         if (path === '/v1/admin/settings' && req.method === 'PATCH') {
           const body = await bodyOf(req); onlyKeys(body, ['baseUrl', 'lanBaseUrl']);
           configuration.authenticate(req.headers['x-admin-token']);
@@ -428,7 +465,7 @@ export function createService({ filename = ':memory:', encryptionKey, adminToken
           configuration.authenticate(req.headers['x-admin-token']);
           send(res, 201, { account: store.saveAccount(body, undefined, fixture) }); return;
         }
-        if (path === '/v1/admin/devices' && req.method === 'GET') { send(res, 200, { devices: store.devices() }); return; }
+        if (enableDeviceApi && path === '/v1/admin/devices' && req.method === 'GET') { send(res, 200, { devices: store.devices() }); return; }
         const accountPath = path.match(/^\/v1\/admin\/accounts\/([^/]+)(\/sync)?$/);
         if (accountPath) {
           if (!store.account(accountPath[1])) fail(404, 'NOT_FOUND', '账号不存在');
@@ -445,6 +482,7 @@ export function createService({ filename = ':memory:', encryptionKey, adminToken
         }
         fail(404, 'NOT_FOUND', '管理接口不存在');
       }
+      if (!enableDeviceApi) fail(404, 'NOT_FOUND', '接口不存在');
       const revokePath = path.match(/^\/v1\/devices\/([^/]+)$/);
       if (revokePath && revokePath[1] !== 'current' && req.method === 'DELETE') {
         admin(req); send(res, 200, store.revoke(revokePath[1])); return;

@@ -4,8 +4,8 @@ const $ = id => document.getElementById(id);
 let token = '';
 let accounts = [];
 let families = [];
-let devices = [];
 let selectedFamily = '';
+let currentPage = 'parcels';
 let attentionOnly = false;
 let familySearch = '';
 let configurationMode = 'managed';
@@ -17,8 +17,8 @@ let diagnosticGeneration = 0;
 let refreshRequest = null;
 let pollTimer = null;
 let countdownTimer = null;
-let scopeKey = '';
 let pollingError = '';
+let parcelsWeb;
 let logisticsAdmin;
 let pickupCompletionAdmin;
 let cookieSyncGeneration = 0;
@@ -51,7 +51,17 @@ const platformMeta = {
 const platformOf = platform => platformMeta[platform] || { label: platform || '未知平台', mark: '?', className: '' };
 const statusNames = { configured: '待首次采集', syncing: '同步中', ok: '最近采集成功', expired: 'Cookie 已失效', error: '同步失败' };
 const date = value => value ? new Date(value).toLocaleString('zh-CN') : '尚无';
-function notice(message, error = false) { $('notice').textContent = message; $('notice').classList.toggle('error', error); }
+let noticeTimer = null;
+function notice(message, error = false) {
+  if (noticeTimer && typeof window !== 'undefined') { window.clearTimeout(noticeTimer); noticeTimer = null; }
+  $('notice').textContent = message; $('notice').classList.toggle('error', error);
+  if (message && !error && typeof window !== 'undefined') {
+    noticeTimer = window.setTimeout(() => {
+      if ($('notice').textContent === message && !$('notice').classList.contains('error')) $('notice').textContent = '';
+      noticeTimer = null;
+    }, 4000);
+  }
+}
 function node(tag, content, className) { const el = document.createElement(tag); el.textContent = content; if (className) el.className = className; return el; }
 function action(label, handler, className = 'secondary') {
   const el = node('button', label, className); el.type = 'button';
@@ -73,7 +83,6 @@ async function run(fn, owner) {
     if (owner) { busy.delete(owner); owner.removeAttribute('aria-busy'); }
     if (owner === $('cookie-sync-request-approve') && cookieSyncRequestState === 'approved') owner.disabled = true;
     if (owner === $('account-form')) $('platform').disabled = Boolean($('account-id').value);
-    updatePairAvailability();
     renderSyncStates();
   }
 }
@@ -92,10 +101,6 @@ async function api(path, options = {}, authenticated = true) {
   }
   if (authenticated && requestToken !== token) throw new Error('登录状态已变化，请重新操作。');
   return data;
-}
-function clearPairResult() {
-  $('pair-result').hidden = true; $('pair-code').textContent = ''; $('pair-url').textContent = '';
-  $('pair-expires').textContent = ''; $('pair-qr').removeAttribute('src');
 }
 function clearDiagnosticToken() {
   displayedDiagnosticCredentialId = '';
@@ -288,15 +293,16 @@ function clearSession() {
   $('diagnostic-credentials').replaceChildren(); $('diagnostic-status').textContent = '尚未读取诊断凭据。';
   clearCookieSync();
   clearFamilyCookieSync();
+  parcelsWeb?.reset();
   logisticsAdmin?.reset();
   pickupCompletionAdmin?.reset();
-  stopPolling(); syncSubmitting.clear(); syncRows.clear(); scopeKey = ''; pollingError = '';
-  token = ''; accounts = []; families = []; devices = []; selectedFamily = ''; baseUrl = ''; settingsDirty = false;
-  for (const id of ['account-dialog', 'pair-dialog', 'family-dialog', 'device-dialog']) if ($(id).open) $(id).close();
+  stopPolling(); syncSubmitting.clear(); syncRows.clear(); pollingError = '';
+  token = ''; accounts = []; families = []; selectedFamily = ''; baseUrl = ''; settingsDirty = false;
+  for (const id of ['account-dialog', 'family-dialog', 'parcel-detail-dialog']) if ($(id)?.open) $(id).close();
   for (const form of document.forms) form.reset();
   $('setup-confirm').setCustomValidity(''); $('confirm-password').setCustomValidity('');
-  resetForm(); clearPairResult();
-  $('accounts').replaceChildren(); $('devices').replaceChildren(); $('scope').replaceChildren(node('legend', '授权账号范围'));
+  resetForm();
+  $('accounts').replaceChildren();
   $('workspace').hidden = true; $('logout').hidden = true; showLogin();
 }
 async function checkSetup() {
@@ -324,28 +330,18 @@ function validateBaseUrl(value) {
   }
   return parsed.origin;
 }
-function updatePairAvailability() {
-  $('pair-hint').textContent = !baseUrl
-    ? (configurationMode === 'environment' ? '服务地址尚未配置，请在部署环境中设置 PUBLIC_BASE_URL 后再绑定设备。' : '服务地址尚未设置，请先在“服务设置”中保存 HTTPS 地址，再绑定设备。')
-    : !families.length ? '请先新增家人，并为待归属账号分配家人。' : '';
-  $('generate-pair').disabled = !baseUrl || !families.length || busy.has($('pair-form'));
-}
 function renderSettings(status) {
   configurationMode = status.configurationMode;
-  if (baseUrl !== status.baseUrl) clearPairResult();
   baseUrl = status.baseUrl || '';
   if (status.fixture !== undefined) $('fixture-notice').hidden = !status.fixture;
-  $('configured-base-url').textContent = baseUrl || '尚未设置';
-  $('configured-lan-url').textContent = status.lanBaseUrl || '未启用';
+  $('configured-base-url').textContent = baseUrl || '尚未设置（纯内网 Web 查看无需填写）';
   $('configuration-hint').textContent = configurationMode === 'environment'
     ? '服务地址和管理员密钥由环境变量管理，如需修改请更新部署环境变量并重启服务。只读诊断 API 凭据可在下方管理。'
-    : '地址和管理员密码可在此修改。未设置服务地址时，仍可管理账号。';
+    : '地址和管理员密码可在此修改。未设置服务地址时，仍可完整使用网页查看包裹与管理账号。';
   $('managed-settings').hidden = configurationMode !== 'managed';
   if (!settingsDirty) {
     $('settings-base-url').value = baseUrl;
-    $('settings-lan-url').value = status.lanBaseUrl || '';
   }
-  updatePairAvailability();
 }
 function stopPolling() {
   clearTimeout(pollTimer); clearInterval(countdownTimer); pollTimer = null; countdownTimer = null;
@@ -375,22 +371,25 @@ async function refresh(full = true) {
     if (token !== requestToken) return;
     return refresh(full);
   }
+  const hadPending = accounts.some(account => syncStatus(account, serverClock.now()).pending);
   const request = { token: requestToken, full };
   request.promise = (async () => {
-    const [a, d, status, f] = await Promise.all([api('/v1/admin/accounts'), ...(full ? [api('/v1/admin/devices'), api('/v1/admin/status'), api('/v1/admin/families')] : [])]);
+    const [a, status, f] = await Promise.all([api('/v1/admin/accounts'), ...(full ? [api('/v1/admin/status'), api('/v1/admin/families')] : [])]);
     if (!token || token !== requestToken) return;
     accounts = a.accounts; serverClock.update(a.serverTime);
     if (full) {
       families = f.families;
       if (!selectedFamily && families.length && !accounts.some(a => !a.familyId)) selectedFamily = families[0].id;
       if (selectedFamily && !families.some(f => f.id === selectedFamily)) selectedFamily = '';
-      devices = d.devices;
     }
     if (pollingError && $('notice').textContent === pollingError) notice('');
     pollingError = '';
     if (full) renderSettings(status);
-    renderFamilies(); renderAccounts(); renderScope(); updatePairAvailability();
-    if (full) renderDevices(devices);
+    renderFamilies(); renderAccounts();
+    const stillPending = accounts.some(account => syncStatus(account, serverClock.now()).pending);
+    if (parcelsWeb && (full || (currentPage === 'parcels' && hadPending && !stillPending))) {
+      await parcelsWeb.load().catch(() => {});
+    }
   })().finally(() => {
     if (refreshRequest === request) refreshRequest = null;
     schedulePolling();
@@ -457,36 +456,6 @@ function renderAccounts() {
   }
   renderSyncStates();
 }
-function renderScope() {
-  const key = JSON.stringify([families, accounts.map(account => [account.id, account.familyId, account.label])]);
-  if (key === scopeKey) return;
-  scopeKey = key;
-  const selected = new Set([...$('scope').querySelectorAll('input:checked')].map(el => el.value));
-  fillFamilyChoices($('scope'), selected);
-}
-function renderDevices(list) {
-  $('devices').replaceChildren();
-  if (!list.length) $('devices').append(node('p', '尚无已绑定设备，可选择家人生成绑定码。', 'empty'));
-  for (const device of list) {
-    const item = node('div', '', 'device-card');
-    const info = node('div', '');
-    info.append(node('h3', device.name), node('p', `绑定于 ${date(device.createdAt)}`, 'hint'));
-    info.append(node('p', `授权家人：${(device.familyIds || []).map(familyName).join('、') || '无'}`, 'hint'));
-    info.append(node('p', `当前包含 ${device.accountIds.length} 个账号 · ${(device.familyIds || []).length ? '新增账号自动随家人组授权' : '指定账号授权，范围固定'}`, 'hint'));
-    if (device.legacyAccountIds?.length) info.append(node('p', `另保留 ${device.legacyAccountIds.length} 个原有单账号授权`, 'hint'));
-    item.append(info);
-    if (device.revokedAt) item.append(node('p', `已撤销 · ${date(device.revokedAt)}`, 'hint'));
-    else {
-      const actions = node('div', '', 'actions');
-      actions.append(action('管理家人授权', () => editDevice(device)), action('撤销设备', async () => {
-      if (!confirm(`撤销“${device.name}”的线上访问权限？本地历史会保留。`)) return;
-      await api(`/v1/devices/${encodeURIComponent(device.id)}`, { method: 'DELETE' }); await refreshAfterChange(); notice('设备授权已撤销。');
-      }, 'danger'));
-      item.append(actions);
-    }
-    $('devices').append(item);
-  }
-}
 function edit(account) {
   fillAccountFamilies(account.familyId || '');
   $('account-id').value = account.id; $('label').value = account.label; $('platform').value = account.platform;
@@ -521,23 +490,9 @@ function renderFamilies() {
   }
   $('family-title').textContent = familyName(selectedFamily);
   $('family-avatar').textContent = selectedFamily ? familyName(selectedFamily).slice(0, 1) : '?';
-  $('family-description').textContent = selectedFamily ? `${accounts.filter(a => a.familyId === selectedFamily).length} 个平台账号 · 新增账号自动纳入整组授权` : '先分配所属家人，再进行整组授权';
-  $('authorize-family').disabled = !selectedFamily;
+  $('family-description').textContent = selectedFamily ? `${accounts.filter(a => a.familyId === selectedFamily).length} 个平台账号 · 支持在“我的包裹”按此角色一键筛选` : '未分组账号；可先分配角色便于筛选管理';
   $('family-cookie-sync').disabled = !selectedFamily;
   $('rename-family').hidden = !selectedFamily;
-}
-function fillFamilyChoices(container, selected = new Set()) {
-  container.replaceChildren(node('legend', '授权家人组'));
-  for (const family of families) {
-    const choice = node('div', '', 'scope-choice');
-    const label = node('label', '', 'checkbox');
-    const check = document.createElement('input'); check.type = 'checkbox'; check.value = family.id; check.checked = selected.has(family.id);
-    const group = accounts.filter(a => a.familyId === family.id);
-    label.append(check, document.createTextNode(`${family.name} · ${group.length} 个平台账号`));
-    const details = node('details', '');
-    details.append(node('summary', '查看包含账号'), node('p', group.map(a => `${platformOf(a.platform).label} · ${a.label}`).join('、') || '当前没有账号，以后新增自动包含', 'hint'));
-    choice.append(label, details); container.append(choice);
-  }
 }
 function fillAccountFamilies(value) {
   $('account-family').replaceChildren();
@@ -546,28 +501,18 @@ function fillAccountFamilies(value) {
   }
   $('account-family').value = value;
 }
-function openPair(preselected = []) {
-  clearPairResult(); fillFamilyChoices($('scope'), new Set(preselected));
-  updatePairAvailability(); $('pair-dialog').showModal();
-}
-function editDevice(device) {
-  $('device-id').value = device.id; $('device-dialog-title').textContent = `${device.name} · 家人授权`;
-  fillFamilyChoices($('device-scope'), new Set(device.familyIds || []));
-  $('clear-legacy').checked = false;
-  $('clear-legacy').disabled = !device.legacyAccountIds?.length;
-  $('device-legacy').textContent = device.legacyAccountIds?.length ? `保留原有单账号授权：${device.legacyAccountIds.map(id => accounts.find(a => a.id === id)?.label || '已移除账号').join('、')}。仅移除家人不会取消这些独立权限。` : '没有原有单账号授权。';
-  $('device-dialog').showModal();
-}
 function showPage(page) {
-  for (const id of ['accounts', 'devices', 'settings']) {
+  currentPage = page;
+  for (const id of ['parcels', 'accounts', 'settings']) {
     $(`page-${id}`).hidden = id !== page;
     $(`nav-${id}`).classList.toggle('active', id === page);
   }
-  $('breadcrumb').textContent = { accounts: '账号授权', devices: '设备管理', settings: '服务设置' }[page];
+  $('breadcrumb').textContent = { parcels: '我的包裹', accounts: '账号管理', settings: '服务设置' }[page];
+  if (page === 'parcels' && token && parcelsWeb) run(() => parcelsWeb.load(), $('parcels-reload'));
   if (page === 'settings') run(loadDiagnosticCredentials, $('diagnostic-reload'));
 }
-for (const id of ['accounts', 'devices', 'settings']) $(`nav-${id}`).addEventListener('click', () => showPage(id));
-for (const id of ['account-dialog', 'pair-dialog', 'family-dialog', 'device-dialog', 'family-cookie-sync-dialog', 'cookie-sync-request-dialog']) {
+for (const id of ['parcels', 'accounts', 'settings']) $(`nav-${id}`).addEventListener('click', () => showPage(id));
+for (const id of ['account-dialog', 'family-dialog', 'family-cookie-sync-dialog', 'cookie-sync-request-dialog']) {
   document.querySelector(`[data-close="${id}"]`)?.addEventListener('click', () => $(id).close());
   $(id).addEventListener('close', () => { if (id === 'account-dialog') { $('cookie').value = ''; clearCookieSync(); } if (id === 'family-cookie-sync-dialog') clearFamilyCookieSync(); });
 }
@@ -577,8 +522,6 @@ $('new-account').addEventListener('click', () => {
 $('family-search').addEventListener('input', () => { familySearch = $('family-search').value.trim(); renderFamilies(); });
 $('filter-all').addEventListener('click', () => { attentionOnly = false; $('filter-all').classList.toggle('active', true); $('filter-attention').classList.toggle('active', false); renderAccounts(); });
 $('filter-attention').addEventListener('click', () => { attentionOnly = true; $('filter-all').classList.toggle('active', false); $('filter-attention').classList.toggle('active', true); renderAccounts(); });
-$('bind-device').addEventListener('click', () => openPair());
-$('authorize-family').addEventListener('click', () => openPair([selectedFamily]));
 $('family-cookie-sync').addEventListener('click', openFamilyCookieSync);
 $('family-cookie-sync-generate').addEventListener('click', event => run(generateFamilyCookiePairing, event.currentTarget));
 $('family-cookie-sync-copy').addEventListener('click', event => run(async () => {
@@ -595,10 +538,9 @@ $('cookie-sync-request-family').addEventListener('change', () => {
 });
 $('cookie-sync-request-approve').addEventListener('click', event => run(approveCookieSyncRequest, event.currentTarget));
 $('cookie-sync-request-create-button').addEventListener('click', () => { preserveCookieSyncRequestOnClose = true; $('cookie-sync-request-dialog').close(); openFamily(); });
-$('scope').addEventListener('change', clearPairResult);
 function openFamily(id = '') {
   $('family-edit-id').value = id; $('family-name').value = id ? familyName(id) : '';
-  $('family-dialog-title').textContent = id ? '重命名家人' : '新增家人'; $('family-dialog').showModal();
+  $('family-dialog-title').textContent = id ? '重命名角色' : '新增角色'; $('family-dialog').showModal();
 }
 $('new-family').addEventListener('click', () => openFamily());
 $('rename-family').addEventListener('click', () => openFamily(selectedFamily));
@@ -614,14 +556,7 @@ confirmPassword('new-password', 'confirm-password');
 submit('family-form', async () => {
   const id = $('family-edit-id').value;
   const result = await api(id ? `/v1/admin/families/${encodeURIComponent(id)}` : '/v1/admin/families', { method: id ? 'PATCH' : 'POST', body: JSON.stringify({ name: $('family-name').value.trim() }) });
-  selectedFamily = result.family.id; $('family-dialog').close(); await refreshAfterChange(); renderCookieSyncRequest(); notice('家人已保存。');
-});
-submit('device-form', async () => {
-  const familyIds = [...$('device-scope').querySelectorAll('input:checked')].map(el => el.value);
-  const body = { familyIds };
-  if ($('clear-legacy').checked) body.accountIds = [];
-  await api(`/v1/admin/devices/${encodeURIComponent($('device-id').value)}`, { method: 'PATCH', body: JSON.stringify(body) });
-  $('device-dialog').close(); await refreshAfterChange(); notice('设备授权已更新。');
+  selectedFamily = result.family.id; $('family-dialog').close(); await refreshAfterChange(); renderCookieSyncRequest(); notice('角色已保存。');
 });
 submit('setup-form', async () => {
   const address = validateBaseUrl($('setup-base-url').value);
@@ -638,13 +573,15 @@ submit('login-form', async () => {
     const session = await api('/v1/admin/login', { method: 'POST', body: JSON.stringify({ password: $('admin-token').value }) }, false);
     token = session.token; await refresh();
     if (!token) return;
-    $('login-panel').hidden = true; $('workspace').hidden = false; $('logout').hidden = false; notice(''); await loadCookieSyncRequest();
+    $('login-panel').hidden = true; $('workspace').hidden = false; $('logout').hidden = false; notice('');
+    showPage('parcels');
+    await loadCookieSyncRequest();
     $('auth-shell').hidden = true;
   } catch (error) { clearSession(); throw error; }
   finally { $('admin-token').value = ''; }
 });
 $('retry-setup').addEventListener('click', event => run(checkSetup, event.currentTarget));
-$('logout').addEventListener('click', () => { clearSession(); notice('已退出管理。'); });
+$('logout').addEventListener('click', () => { clearSession(); notice('已退出工作台。'); });
 $('diagnostic-reload').addEventListener('click', event => run(loadDiagnosticCredentials, event.currentTarget));
 $('diagnostic-token-hide').addEventListener('click', () => { clearDiagnosticToken(); $('diagnostic-name').focus(); });
 submit('diagnostic-token-form', async () => {
@@ -661,10 +598,9 @@ submit('diagnostic-token-form', async () => {
   notice('诊断凭据已创建，请立即保存；完整凭据仅显示这一次。');
 });
 $('settings-base-url').addEventListener('input', () => { settingsDirty = true; });
-$('settings-lan-url').addEventListener('input', () => { settingsDirty = true; });
 submit('settings-form', async () => {
-  const status = await api('/v1/admin/settings', { method: 'PATCH', body: JSON.stringify({ baseUrl: validateBaseUrl($('settings-base-url').value), lanBaseUrl: validateBaseUrl($('settings-lan-url').value) }) });
-  settingsDirty = false; renderSettings(status); notice(status.baseUrl ? '服务地址已保存。' : '服务地址已清空，补充后才能绑定设备。');
+  const status = await api('/v1/admin/settings', { method: 'PATCH', body: JSON.stringify({ baseUrl: validateBaseUrl($('settings-base-url').value) }) });
+  settingsDirty = false; renderSettings(status); notice(status.baseUrl ? '服务地址已保存。' : '服务地址已清空。');
 });
 submit('password-form', async () => {
   try {
@@ -687,28 +623,21 @@ submit('account-form', async () => {
   const id = $('account-id').value;
   const body = { platform: $('platform').value, familyId: $('account-family').value, label: $('label').value, intervalMinutes: Number($('interval').value), enabled: $('enabled').checked };
   const old = accounts.find(a => a.id === id);
-  if (old && (old.familyId || '') !== body.familyId && !confirm(old.familyId || old.familyAssigned ? '调整归属会改变家人组设备可访问的账号范围，历史包裹保留原家人。确认调整？' : '首次归属会将此账号已有包裹一并分配给所选家人。确认分配？')) return;
+  if (old && (old.familyId || '') !== body.familyId && !confirm(old.familyId || old.familyAssigned ? '调整角色归属后，历史包裹保留原角色。确认调整？' : '首次归属会将此账号已有包裹一并分配给所选角色。确认分配？')) return;
   if ($('cookie').value.trim()) body.cookie = $('cookie').value.trim();
   try {
     await api(id ? `/v1/admin/accounts/${encodeURIComponent(id)}` : '/v1/admin/accounts', { method: id ? 'PATCH' : 'POST', body: JSON.stringify(body) });
     selectedFamily = body.familyId; resetForm(); $('account-dialog').close(); await refreshAfterChange(); notice('账号已保存。');
   } finally { $('cookie').value = ''; }
 });
-submit('pair-form', async () => {
-  if (!baseUrl) throw new Error('请先设置 HTTPS 服务地址，再生成设备绑定码。');
-  const familyIds = [...$('scope').querySelectorAll('input:checked')].map(el => el.value);
-  if (!familyIds.length) throw new Error('请至少选择一位家人。');
-  clearPairResult();
-  const result = await api('/v1/pairing-codes', { method: 'POST', body: JSON.stringify({ familyIds }) });
-  $('pair-code').textContent = result.code; $('pair-url').textContent = result.baseUrl; $('pair-qr').src = result.qrDataUrl;
-  $('pair-expires').textContent = `授权家人：${familyIds.map(familyName).join('、')}；以后新增账号自动包含。有效至 ${date(result.expiresAt)}；使用一次后失效。`; $('pair-result').hidden = false;
-  notice('在 App 的“线上账号”页扫码，或输入服务地址与绑定码。');
-});
 run(checkSetup, $('retry-setup'));
-if (typeof window !== 'undefined') import('./station-admin.js').then(async ({ initStationAdmin }) => {
+if (typeof window !== 'undefined') import('./parcels-web.js').then(async ({ initParcelsWeb }) => {
+  parcelsWeb = initParcelsWeb({ api, notice, run, goToAccounts: () => showPage('accounts'), onSyncTriggered: () => refreshAfterChange(false) });
+  if (token) parcelsWeb.load().catch(() => {});
+  const { initStationAdmin } = await import('./station-admin.js');
   initStationAdmin({ api, notice });
   const { initLogisticsAdmin } = await import('./logistics-admin.js');
   logisticsAdmin = initLogisticsAdmin({ api, notice });
   const { initPickupCompletionAdmin } = await import('./pickup-completion-admin.js');
   pickupCompletionAdmin = initPickupCompletionAdmin({ api, notice });
-}).catch(error => notice(error.message || '设置页面未能加载，请刷新页面。', true));
+}).catch(error => notice(error.message || '工作台模块未能加载，请刷新页面。', true));

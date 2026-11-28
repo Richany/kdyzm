@@ -30,16 +30,15 @@ test('queued countdown uses server time and monotonic elapsed time despite a wro
   assert.equal(syncStatus(queued, clock.now()).pending, true);
 });
 
-test('JD accounts use explicit platform labels in account rows and family scope details', async () => {
+test('JD accounts use explicit platform labels in account rows and platform selector', async () => {
   const page = await browser();
   page.state.platform = 'jd';
   await page.login();
   const row = page.elements.get('accounts').children[0];
   assert.equal(row.children[0].children[0].textContent, '京');
-  const scopeDetails = page.elements.get('scope').children[1].children[1].children[1];
-  assert.match(scopeDetails.textContent, /京东 · 我的京东/);
   const platformHtml = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
   assert.match(platformHtml, /<option value="jd">京东<\/option>/);
+  assert.doesNotMatch(platformHtml, /id="page-devices"/);
 });
 
 test('rejected cooldown does not promise execution and completed jobs retain partial and platform failures', () => {
@@ -120,14 +119,13 @@ async function browser(hash = '') {
         if (state.unauthorized) return response({ error: { code: 'ADMIN_UNAUTHORIZED', message: '请重新登录' } }, 401);
         return response({ accounts: [account(state.job, state.platform)], serverTime: NOW + state.monotonic - 100 });
       }
-      if (path === '/v1/admin/devices') return response({ devices: [] });
       if (path === '/v1/admin/families') {
         if (options.method === 'POST') { state.families = [{ id: 'new', name: '新角色' }]; return response({ family: state.families[0] }); }
         return response({ families: state.families });
       }
-      if (path === '/v1/admin/status') return response({ configurationMode: 'managed', baseUrl: 'https://example.test', lanBaseUrl: state.lanBaseUrl || '' });
+      if (path === '/v1/admin/status') return response({ configurationMode: 'managed', baseUrl: state.baseUrl ?? 'https://example.test' });
       if (path === '/v1/admin/settings') {
-        const settings = JSON.parse(options.body); state.lanBaseUrl = settings.lanBaseUrl;
+        const settings = JSON.parse(options.body); state.baseUrl = settings.baseUrl;
         return response({ configurationMode: 'managed', ...settings });
       }
       if (path === '/v1/admin/accounts/a/sync') {
@@ -187,7 +185,7 @@ test('empty-role request survives the create-role transition for later approval'
   assert.equal(page.elements.get('cookie-sync-request-approve').disabled, true);
 });
 
-test('polling restores external jobs, advances states, preserves form drafts and binding selection, and sends only GET', async () => {
+test('polling restores external jobs, advances states, preserves form drafts, and sends only GET', async () => {
   const page = await browser();
   assert.equal(page.timeouts.size, 0);
   await page.login();
@@ -196,18 +194,13 @@ test('polling restores external jobs, advances states, preserves form drafts and
   await page.dispatch(page.elements.get('settings-base-url'), 'input');
   page.elements.get('label').value = '未保存账号'; page.elements.get('cookie').value = '未保存Cookie';
   page.elements.get('current-password').value = '未提交密码';
-  const check = page.elements.get('scope').querySelectorAll('input')[0]; check.checked = true;
-  page.elements.get('pair-code').textContent = '123456'; page.elements.get('pair-result').hidden = false;
   const requestsBeforePoll = page.requests.length;
   page.state.job = { id: 'external', state: 'queued', retryAt: NOW + 60_000 };
   await page.tick();
   assert.equal([...page.timeouts.values()][0].delay, 3000);
-  assert.equal(page.elements.get('scope').querySelectorAll('input')[0], check);
-  assert.equal(check.checked, true);
   assert.equal(page.elements.get('settings-base-url').value, 'https://draft.test');
   assert.equal(page.elements.get('label').value, '未保存账号'); assert.equal(page.elements.get('cookie').value, '未保存Cookie');
   assert.equal(page.elements.get('current-password').value, '未提交密码');
-  assert.equal(page.elements.get('pair-code').textContent, '123456'); assert.equal(page.elements.get('pair-result').hidden, false);
   page.state.monotonic += 1000; for (const callback of page.intervals.values()) callback();
   assert.match(page.elements.get('accounts').children[0].children[2].textContent, /59 秒后采集/);
   page.state.job = { id: 'external', state: 'running', continuation: true, logisticsProgress: { total: 8, completed: 3 } }; await page.tick();
@@ -220,20 +213,20 @@ test('polling restores external jobs, advances states, preserves form drafts and
   assert.equal(page.elements.get('notice').textContent, '');
 });
 
-test('LAN settings preserve unsaved input while polling and save or clear the configured address', async () => {
-  const page = await browser(); page.state.lanBaseUrl = 'https://lan.example'; await page.login();
-  assert.equal(page.elements.get('settings-lan-url').value, 'https://lan.example');
-  assert.equal(page.elements.get('configured-lan-url').textContent, 'https://lan.example');
-  page.elements.get('settings-lan-url').value = 'https://updated-lan.example';
-  await page.dispatch(page.elements.get('settings-lan-url'), 'input');
+test('service address settings preserve unsaved input while polling and save or clear the configured address', async () => {
+  const page = await browser(); page.state.baseUrl = 'https://console.example'; await page.login();
+  assert.equal(page.elements.get('settings-base-url').value, 'https://console.example');
+  assert.equal(page.elements.get('configured-base-url').textContent, 'https://console.example');
+  page.elements.get('settings-base-url').value = 'https://updated-console.example';
+  await page.dispatch(page.elements.get('settings-base-url'), 'input');
   await page.api.refresh();
-  assert.equal(page.elements.get('settings-lan-url').value, 'https://updated-lan.example');
+  assert.equal(page.elements.get('settings-base-url').value, 'https://updated-console.example');
   await page.dispatch(page.elements.get('settings-form'), 'submit');
-  assert.equal(page.state.lanBaseUrl, 'https://updated-lan.example');
-  page.elements.get('settings-lan-url').value = '';
+  assert.equal(page.state.baseUrl, 'https://updated-console.example');
+  page.elements.get('settings-base-url').value = '';
   await page.dispatch(page.elements.get('settings-form'), 'submit');
-  assert.equal(page.state.lanBaseUrl, '');
-  assert.equal(page.elements.get('configured-lan-url').textContent, '未启用');
+  assert.equal(page.state.baseUrl, '');
+  assert.match(page.elements.get('configured-base-url').textContent, /尚未设置/);
 });
 
 test('a repeated sync click sends one POST, uses inline queued status, and pending jobs cannot be resubmitted', async () => {

@@ -10,6 +10,7 @@ if (process.env.LAN_BASE_URL && !legacyConfiguration.every(Boolean)) throw new E
 const service = createService({ filename: resolve(process.env.DATA_DIR || 'data', 'pickcode.db'),
   encryptionKey: process.env.COOKIE_ENCRYPTION_KEY, adminToken: process.env.ADMIN_TOKEN,
   baseUrl: process.env.PUBLIC_BASE_URL, lanBaseUrl: process.env.LAN_BASE_URL,
+  enableDeviceApi: false,
   corsOrigins: (process.env.CORS_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean) });
-service.server.listen(port, host, () => console.log(`PickCode online service ${serverVersion} listening on ${host}:${port}`));
+service.server.listen(port, host, () => console.log(`PickCode Web Console ${serverVersion} listening on ${host}:${port}`));
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, async () => { await service.close(); process.exit(0); });

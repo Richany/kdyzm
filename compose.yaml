@@ -1,14 +1,14 @@
 name: kdyzm
 services:
   kdyzm:
-    # 每次 docker compose up 都检查并拉取通过CI验收的主分支最新镜像。
-    image: ghcr.io/zsdd2/kdyzm:latest
+    # 拉取通过 CI 验收的纯 Web 版最新镜像（支持 linux/amd64 与 linux/arm64）。
+    image: ghcr.io/richany/kdyzm:latest
     pull_policy: always
     restart: unless-stopped
     init: true
     ports:
-      # 首次在可信内网打开 http://服务器IP:8787；不要把明文端口映射公网。
-      # 已有同机反向代理时，可将 BIND_ADDRESS 设为 127.0.0.1。
+      # 在可信内网打开 http://服务器IP:8787 即可使用完整 Web 界面；不要把明文端口直接暴露公网。
+      # 若通过同机反代暴露 HTTPS，可将 BIND_ADDRESS 设为 127.0.0.1。
       - "${BIND_ADDRESS:-0.0.0.0}:${PORT:-8787}:8787"
     environment:
       NODE_ENV: production
@@ -16,10 +16,8 @@ services:
       PORT: "8787"
       DATA_DIR: /data
       TZ: Asia/Shanghai
-      # 新部署留空：首次访问设置管理员密码和服务地址，加密密钥自动生成。
-      # 以下仅供旧环境变量模式兼容，升级时保留原密钥及服务地址。
+      # 新部署留空：首次打开页面使用容器日志里的 KDYZM_SETUP_CODE 设置管理员密码，加密密钥自动生成。
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
-      LAN_BASE_URL: ${LAN_BASE_URL:-}
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
       COOKIE_ENCRYPTION_KEY: ${COOKIE_ENCRYPTION_KEY:-}
     volumes:

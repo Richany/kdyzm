@@ -4,7 +4,6 @@ import { Store } from '../src/store.mjs';
 import { RecognitionWorkflow, recognitionMethod, recognitionProblems } from '../src/recognition-workflow.mjs';
 import { RecognitionAi } from '../src/recognition-ai.mjs';
 import { createRecognitionApi } from '../src/recognition-api.mjs';
-import '../app-source/pickcode/core/load-core.mjs';
 
 const NOW = Date.parse('2026-11-10T03:00:00+08:00'), MINUTE = 60000, DAY = 86400000;
 function fixture(t, options = {}) {
@@ -130,54 +129,6 @@ test('a new hard client conflict invalidates an existing AI review and restarts 
   await f.run();
   assert.equal(f.analyses.length, 1);
   assert.equal(f.workflow.task(changed.id).status, 'ai_running');
-});
-
-test('two-parcel core reports reopen after partial unlink without resetting the backend retry budget', async t => {
-  const f = fixture(t); f.advance(Date.now() - f.now() + 1000);
-  const one = f.add({ logisticsState: 'ok', status: 'arrived', station: '合成花园店', arrivalAt: 0 }),
-    two = f.add({ logisticsState: 'ok', status: 'arrived', station: '合成花园店', arrivalAt: 0 });
-  let saved = '';
-  const core = (action, payload = {}) => {
-    const value = JSON.parse(globalThis.PickCodeCore.dispatch(saved, JSON.stringify({ action, payload })));
-    saved = JSON.stringify(value.state); return value.result;
-  };
-  const submit = input => {
-    const task = f.workflow.submit(input, { deviceId: 'd-one' });
-    core('recognitionIssueAck', { accepted: [{ id: input.id, revision: input.revision }],
-      issues: [{ id: input.id, revision: input.revision, status: task.status, retryCount: task.retryCount, reasonCode: task.reasonCode, nextRetryAt: task.nextRetryAt }] });
-    return task;
-  };
-  const snapshot = f.store.snapshot([one.accountId, two.accountId]);
-  core('syncMeta', { bound: true, baseUrl: 'https://fixture.example', deviceId: 'd-one', accounts: snapshot.accounts });
-  core('syncImport', { snapshot: { schemaVersion: 1, serverRevision: 1, ...snapshot, capabilities: ['recognition_workflow_v1'] } });
-  const local = core('ingest', { messages: [{ id: 'two-parcels', date: f.now() - MINUTE,
-    body: '【菜鸟驿站】您有2个包裹已到达合成花园店，取件码3-2-9001' }] });
-  const source = local.codes.flatMap(code => code.sources).find(source => source.packageCount === 2);
-  const shipmentIds = local.packages.flatMap(order => order.shipments.map(shipment => shipment.id));
-  const first = core('recognitionIssueBatch').items[0];
-  assert.equal(first.state, 'unresolved'); assert.equal(first.revision, 1);
-  assert.deepEqual(first.candidateShipmentIds, [one.id, two.id].sort());
-  const initial = submit(first);
-  f.advance(5 * MINUTE); await f.run();
-  const retried = f.workflow.task(initial.id);
-  assert.equal(retried.retryCount, 1);
-  core('linkSource', { sourceId: source.sourceId, shipmentIds, allowConflict: true });
-  const matched = core('recognitionIssueBatch').items[0];
-  assert.equal(matched.state, 'resolved'); assert.equal(matched.revision, 2);
-  assert.deepEqual(matched.candidateShipmentIds, first.candidateShipmentIds); assert.deepEqual(matched.source, first.source);
-  assert.equal(submit(matched).status, 'resolved');
-  await f.restart();
-  core('unlinkSource', { sourceId: source.sourceId, shipmentId: shipmentIds[0] });
-  const partial = core('recognitionIssueBatch').items[0];
-  assert.equal(partial.state, 'unresolved'); assert.equal(partial.revision, 3);
-  assert.deepEqual(partial.candidateShipmentIds, first.candidateShipmentIds); assert.deepEqual(partial.source, first.source);
-  const resumed = submit(partial);
-  assert.equal(resumed.status, 'pending'); assert.equal(resumed.reportState, 'unresolved');
-  for (const key of ['retryCount', 'aiAttempts', 'evidenceVersion', 'sourceFingerprint', 'candidateIds']) assert.deepEqual(resumed[key], retried[key], key);
-  assert.equal(f.store.db.prepare('SELECT COUNT(*) AS count FROM recognition_attempts WHERE task_id=?').get(initial.id).count, 1);
-  assert.equal(core('snapshot').online.recognitionIssues[0].status, 'pending');
-  f.advance(5 * MINUTE); await f.run();
-  assert.equal(f.workflow.task(initial.id).retryCount, 2, 'the same task resumes its next real collection round');
 });
 
 test('only a previous client resolved or withdrawn state reopens equal evidence, including legacy rows', async t => {

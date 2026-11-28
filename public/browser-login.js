@@ -6,6 +6,9 @@ export function initBrowserLogin({ api, notice, run, getFamilies, onSaved }) {
   let dragStart = null;
   let busyFrame = false;
   let busyInput = false;
+  let inputQueue = [];
+  let keyBuffer = '';
+  let keyFlushTimer = null;
   let zoomLevel = 'fit';
 
   function stopPolling() {
@@ -13,8 +16,16 @@ export function initBrowserLogin({ api, notice, run, getFamilies, onSaved }) {
     pollTimer = null;
   }
 
+  function clearInputQueue() {
+    clearTimeout(keyFlushTimer);
+    keyFlushTimer = null;
+    keyBuffer = '';
+    inputQueue = [];
+  }
+
   async function closeRemote() {
     stopPolling();
+    clearInputQueue();
     const current = session;
     session = null;
     if (current?.sessionId) {
@@ -79,6 +90,10 @@ export function initBrowserLogin({ api, notice, run, getFamilies, onSaved }) {
     $('bl-dialog-title').textContent = accountId ? `重新网页登录 · ${label || '更新账号'}` : '网页登录添加平台账号';
     $('bl-status').textContent = '';
     $('bl-url').textContent = '';
+    if ($('bl-pdd-phone')) $('bl-pdd-phone').value = '';
+    if ($('bl-pdd-code')) $('bl-pdd-code').value = '';
+    if ($('bl-pdd-panel')) $('bl-pdd-panel').hidden = true;
+    $('bl-type-form').hidden = false;
     $('bl-screen').hidden = true;
     $('bl-loading').hidden = false;
     $('bl-loading').textContent = '正在打开官方登录页…';
@@ -152,26 +167,57 @@ export function initBrowserLogin({ api, notice, run, getFamilies, onSaved }) {
     window.setTimeout(() => dot.remove(), 480);
   }
 
-  async function sendInput(payload) {
-    const current = session;
-    if (!current || busyInput) return;
+  function flushKeyBuffer() {
+    clearTimeout(keyFlushTimer);
+    keyFlushTimer = null;
+    if (!keyBuffer) return;
+    const text = keyBuffer;
+    keyBuffer = '';
+    void sendInput({ type: 'type', text });
+  }
+
+  async function drainInputQueue() {
+    if (busyInput) return;
     busyInput = true;
     stopPolling();
-    $('bl-status').textContent = '';
     try {
-      const result = await api(`/v1/admin/browser-login/${encodeURIComponent(current.sessionId)}/input`, {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
-      if (session !== current) return;
-      if (renderFrameResult(result)) return;
-      scheduleNextFrame(1100);
-    } catch (error) {
-      if (session === current) $('bl-status').textContent = error.message || '操作未完成，请重试';
-      scheduleNextFrame(1500);
+      while (inputQueue.length) {
+        const current = session;
+        if (!current) { inputQueue = []; return; }
+        const item = inputQueue.shift();
+        // Merge consecutive queued type actions into a single request
+        while (item.payload.type === 'type' && inputQueue[0]?.payload.type === 'type') {
+          const next = inputQueue.shift();
+          item.payload.text += next.payload.text;
+          item.callbacks.push(...next.callbacks);
+        }
+        $('bl-status').textContent = '';
+        try {
+          const result = await api(`/v1/admin/browser-login/${encodeURIComponent(current.sessionId)}/input`, {
+            method: 'POST',
+            body: JSON.stringify(item.payload),
+          });
+          if (session !== current) return;
+          for (const cb of item.callbacks) cb.resolve(result);
+          if (renderFrameResult(result)) { inputQueue = []; return; }
+        } catch (error) {
+          if (session === current) $('bl-status').textContent = error.message || '操作未完成，请重试';
+          for (const cb of item.callbacks) cb.reject(error);
+        }
+      }
+      if (session) scheduleNextFrame(1100);
     } finally {
       busyInput = false;
+      if (inputQueue.length && session) void drainInputQueue();
     }
+  }
+
+  function sendInput(payload) {
+    if (!session) return Promise.resolve(null);
+    return new Promise((resolve, reject) => {
+      inputQueue.push({ payload, callbacks: [{ resolve, reject }] });
+      void drainInputQueue();
+    });
   }
 
   function viewportPoint(event) {
@@ -198,6 +244,9 @@ export function initBrowserLogin({ api, notice, run, getFamilies, onSaved }) {
       const started = await api('/v1/admin/browser-login/start', { method: 'POST', body: JSON.stringify(body) });
       session = started;
       applyDialogLayout(started.layout || 'desktop');
+      const isPdd = started.platform === 'pdd';
+      if ($('bl-pdd-panel')) $('bl-pdd-panel').hidden = !isPdd;
+      $('bl-type-form').hidden = isPdd;
       $('bl-tips').textContent = started.tips || '请在画面中完成手机号验证或扫码登录，成功后将自动保存。';
       const shortcuts = $('bl-shortcuts');
       shortcuts.replaceChildren();
@@ -229,26 +278,28 @@ export function initBrowserLogin({ api, notice, run, getFamilies, onSaved }) {
   viewport.addEventListener('pointerdown', event => {
     if (!session || event.button > 0) return;
     viewport.setPointerCapture?.(event.pointerId);
-    dragStart = viewportPoint(event);
+    dragStart = { ...viewportPoint(event), clientX: event.clientX, clientY: event.clientY };
   });
   viewport.addEventListener('pointerup', event => {
     if (!session || !dragStart) return;
     const start = dragStart;
     dragStart = null;
     const end = viewportPoint(event);
-    const dist = Math.hypot(end.x - start.x, end.y - start.y);
+    const screenDist = Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY);
     showTapRipple(event);
-    const payload = dist >= 16
+    flushKeyBuffer();
+    const payload = screenDist >= 14
       ? { type: 'drag', x1: start.x, y1: start.y, x2: end.x, y2: end.y }
       : { type: 'click', x: end.x, y: end.y };
-    void sendInput(payload);
+    void sendInput(payload).catch(() => {});
   });
+  viewport.addEventListener('pointercancel', () => { dragStart = null; });
   viewport.addEventListener('wheel', event => {
     const scroller = viewport.parentElement;
     if (!session || zoomLevel !== 'fit') return;
     if (scroller && scroller.scrollHeight > scroller.clientHeight + 2) return;
     event.preventDefault();
-    void sendInput({ type: 'scroll', deltaY: event.deltaY });
+    void sendInput({ type: 'scroll', deltaY: event.deltaY }).catch(() => {});
   }, { passive: false });
 
   // Allow direct physical keyboard typing when dialog stage is open and focus is not in text input
@@ -259,11 +310,41 @@ export function initBrowserLogin({ api, notice, run, getFamilies, onSaved }) {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (['Backspace', 'Enter', 'Tab', 'Delete'].includes(event.key)) {
       event.preventDefault();
-      void sendInput({ type: 'key', key: event.key });
+      flushKeyBuffer();
+      void sendInput({ type: 'key', key: event.key }).catch(() => {});
     } else if (event.key.length === 1) {
       event.preventDefault();
-      void sendInput({ type: 'type', text: event.key });
+      keyBuffer += event.key;
+      clearTimeout(keyFlushTimer);
+      keyFlushTimer = window.setTimeout(flushKeyBuffer, 140);
     }
+  });
+
+  $('bl-pdd-sms-form')?.addEventListener('submit', event => {
+    event.preventDefault();
+    const phone = ($('bl-pdd-phone')?.value || '').trim();
+    if (!phone) {
+      $('bl-status').textContent = '请先输入拼多多手机号';
+      $('bl-pdd-phone')?.focus();
+      return;
+    }
+    run(async () => {
+      await sendInput({ type: 'pdd-send-code', phone });
+      $('bl-pdd-code')?.focus();
+    }, event.currentTarget);
+  });
+  $('bl-pdd-login-form')?.addEventListener('submit', event => {
+    event.preventDefault();
+    const phone = ($('bl-pdd-phone')?.value || '').trim();
+    const code = ($('bl-pdd-code')?.value || '').trim();
+    if (!code) {
+      $('bl-status').textContent = '请输入收到的短信验证码';
+      $('bl-pdd-code')?.focus();
+      return;
+    }
+    run(async () => {
+      await sendInput({ type: 'pdd-login', phone, code });
+    }, event.currentTarget);
   });
 
   $('bl-type-form').addEventListener('submit', event => {

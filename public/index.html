@@ -4,7 +4,7 @@
       <p class="hint" id="setup-code-hint">请从服务的容器日志中获取一次性初始化码。初始化后可使用用户名与密码登录管理后台（支持浏览器与 iOS 钥匙链自动保存）。</p>
       <form id="setup-form" method="post" action="/v1/setup">
         <label>初始化码<input id="setup-code" type="password" autocomplete="off" required maxlength="256" aria-describedby="setup-code-hint"></label>
-        <label>管理员用户名<input id="setup-username" name="username" type="text" autocomplete="username" value="admin" required maxlength="64"></label>
+        <label>管理员用户名<input id="setup-username" name="username" type="text" autocomplete="username" placeholder="请设置管理员用户名" required maxlength="64"></label>
         <div class="row"><label>管理员密码<input id="setup-password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128" aria-describedby="password-hint"></label><label>确认密码<input id="setup-confirm" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></label></div>
         <p id="password-hint" class="hint">密码长度为 12–128 个字符，请妥善保存。</p>
         <label>HTTPS 服务地址（可选，可留空）<input id="setup-base-url" type="url" autocomplete="url" placeholder="https://pickcode.example.com" aria-describedby="setup-url-hint"></label>
@@ -12,7 +12,7 @@
         <div class="actions"><button>完成初始化</button><button id="setup-back-parcels" type="button" class="secondary" hidden>返回看包裹</button></div>
       </form>
     </section>
-    <section id="login-panel" hidden><h2>管理员登录</h2><form id="login-form" method="post" action="/v1/admin/login"><label id="login-username-row"><span>用户名</span><input id="login-username" name="username" type="text" autocomplete="username" value="admin" required maxlength="64"></label><label><span id="login-label">管理员密码</span><input id="admin-token" name="password" type="password" autocomplete="current-password" required aria-describedby="login-hint"></label><div class="actions"><button>登录管理后台</button><button id="login-back-parcels" type="button" class="secondary" hidden>返回看包裹</button></div></form><p id="login-hint" class="hint">登录成功后 30 天内免重登，刷新网页或重启容器不会掉线，支持 iOS 钥匙链与浏览器密码自动填充。</p></section>
+    <section id="login-panel" hidden><h2>管理员登录</h2><form id="login-form" method="post" action="/v1/admin/login"><label id="login-username-row"><span>用户名</span><input id="login-username" name="username" type="text" autocomplete="username" placeholder="请输入管理员用户名" required maxlength="64"></label><label><span id="login-label">管理员密码</span><input id="admin-token" name="password" type="password" autocomplete="current-password" required aria-describedby="login-hint"></label><div class="actions"><button>登录管理后台</button><button id="login-back-parcels" type="button" class="secondary" hidden>返回看包裹</button></div></form><p id="login-hint" class="hint">登录成功后 30 天内免重登，刷新网页或重启容器不会掉线，支持 iOS 钥匙链与浏览器密码自动填充。</p></section>
 </div>
 <div id="workspace" hidden><div class="shell"><aside class="sidebar"><div class="brand"><span class="mark">▱</span><span>取件助手<small>WEB PARCEL CONSOLE</small></span></div><p class="nav-label">工作空间</p><button class="nav active" id="nav-parcels" data-page="parcels">📦　我的包裹</button><button class="nav" id="nav-accounts" data-page="accounts">▣　账号管理</button><button class="nav" id="nav-settings" data-page="settings">⚙　服务设置</button><div class="side-footer"><span class="avatar" id="side-avatar">管</span><div><span id="side-role-name">管理员</span><p class="hint" id="side-role-desc">Web 工作台</p></div><button id="side-login" class="textbtn" hidden>登录</button><button id="logout" class="textbtn" hidden>退出</button></div></aside>
 <main class="main"><header class="topbar"><span>工作空间　/　<b id="breadcrumb">我的包裹</b></span><span>取件助手 __SERVER_VERSION__</span></header><div class="content"><p id="fixture-notice" class="fixture" hidden>本机联调 · 全部为模拟包裹，未连接真实平台</p>
@@ -189,6 +189,16 @@
       </div>
       <div class="bl-viewport-scroll"><div id="bl-viewport" class="bl-viewport"><div id="bl-loading" class="bl-loading">正在打开官方登录页…</div><img id="bl-screen" alt="远程平台登录画面" hidden></div></div>
       <p id="bl-url" class="bl-url"></p>
+      <div id="bl-pdd-panel" class="bl-pdd-panel" hidden>
+        <form id="bl-pdd-sms-form" class="bl-pdd-row">
+          <input id="bl-pdd-phone" type="tel" inputmode="numeric" autocomplete="tel" maxlength="20" placeholder="输入拼多多手机号（自动勾选协议）">
+          <button id="bl-pdd-send-btn" type="submit">发送验证码</button>
+        </form>
+        <form id="bl-pdd-login-form" class="bl-pdd-row">
+          <input id="bl-pdd-code" type="tel" inputmode="numeric" autocomplete="one-time-code" maxlength="12" placeholder="输入收到的短信验证码">
+          <button id="bl-pdd-submit-btn" type="submit">勾选同意并登录</button>
+        </form>
+      </div>
       <form id="bl-type-form" class="bl-input-bar">
         <input id="bl-type-input" type="text" autocomplete="off" placeholder="先点画面里的输入框，再在此输入手机号或验证码后点发送（电脑也可直接敲键盘）">
         <button type="submit">发送文字</button>

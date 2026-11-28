@@ -17,6 +17,8 @@ import { ShipmentViewCache, shipmentArrivalEvidence } from './shipment-view.mjs'
 import { normalizeCabinetPickupCode } from './taobao-pickup-code.mjs';
 
 export const stableId = (...values) => hash(JSON.stringify(values)).slice(0, 32);
+const WEB_ADMIN_DEVICE_ID = '__web_admin__';
+const WEB_ADMIN_TOKEN_SENTINEL = '__web_admin_internal__';
 const parse = row => row && JSON.parse(row.data);
 const validTime = value => Number.isSafeInteger(value) && value > 0 && value <= 8640000000000000 ? value : 0;
 const shortText = (value, limit) => typeof value === 'string' ? value.slice(0, limit) : '';
@@ -711,8 +713,28 @@ export class Store {
     return { id: row.id, ...this.scope(JSON.parse(row.family_ids), JSON.parse(row.account_ids)) };
   }
   devices() {
-    return this.db.prepare('SELECT id,name,account_ids,family_ids,created_at,revoked_at FROM devices ORDER BY created_at DESC').all()
+    return this.db.prepare('SELECT id,name,account_ids,family_ids,created_at,revoked_at FROM devices WHERE id<>? ORDER BY created_at DESC').all(WEB_ADMIN_DEVICE_ID)
       .map(row => ({ id: row.id, name: row.name, ...this.scope(JSON.parse(row.family_ids), JSON.parse(row.account_ids)), createdAt: row.created_at, revokedAt: row.revoked_at }));
+  }
+  adminScope() {
+    const accountIds = this.accounts().map(account => account.id);
+    const familyIds = this.families().map(family => family.id);
+    return { id: WEB_ADMIN_DEVICE_ID, familyIds, legacyAccountIds: accountIds, accountIds };
+  }
+  ensureWebOperator() {
+    const scope = this.adminScope();
+    this.db.prepare('INSERT OR IGNORE INTO devices(id,token_hash,name,account_ids,created_at,revoked_at,family_ids) VALUES(?,?,?,?,?,NULL,?)')
+      .run(WEB_ADMIN_DEVICE_ID, WEB_ADMIN_TOKEN_SENTINEL, 'Web Console', '[]', this.now(), '[]');
+    return scope;
+  }
+  adminParcels(accountFilter) {
+    const scope = this.adminScope();
+    const narrowed = accountFilter?.length ? accountFilter : undefined;
+    const snap = this.snapshot(scope, narrowed, 0, true);
+    return { ...snap, families: this.families(), accounts: this.accounts() };
+  }
+  adminApplyOperations(operations) {
+    return this.applyOperations(this.ensureWebOperator(), operations);
   }
   updateDevice(id, body) {
     onlyKeys(body, ['familyIds', 'accountIds']);

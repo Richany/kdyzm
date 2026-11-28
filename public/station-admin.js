@@ -617,7 +617,7 @@ export function initStationAdmin({ api, notice }) {
   get('basic-settings-tab').addEventListener('click', () => switchSettings('basic'));
   get('station-settings-tab').addEventListener('click', () => switchSettings('station'));
   get('logistics-settings-tab').addEventListener('click', () => { state.open = false; clearTimeout(state.aiPollTimer); state.aiPollTimer = null; });
-  for (const id of ['nav-accounts', 'nav-devices']) get(id).addEventListener('click', () => { clearTimeout(state.aiPollTimer); state.aiPollTimer = null; });
+  for (const id of ['nav-parcels', 'nav-accounts']) get(id)?.addEventListener('click', () => { clearTimeout(state.aiPollTimer); state.aiPollTimer = null; });
   get('nav-settings').addEventListener('click', () => { if (state.open) loadWorkspace(); });
   get('station-add').addEventListener('click', newStation);
   get('station-search-input').addEventListener('input', event => { state.query = event.target.value.trim(); renderDirectory(); });

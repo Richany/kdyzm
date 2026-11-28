@@ -107,25 +107,12 @@ function pddCabinetSnapshot(t, { legacy = false, station = '合成驿站' } = {}
   return clientSnapshot({ ...store.snapshot([account.id], undefined, 0, false), serverLogisticsRulesVersion: 0 });
 }
 
-for (const legacy of [false, true]) test(`PDD ${legacy ? 'stored legacy' : 'new'} cabinet-prefixed code reaches the App as a pickup card`, async t => {
+for (const legacy of [false, true]) test(`PDD ${legacy ? 'stored legacy' : 'new'} cabinet-prefixed code normalizes in server snapshot`, t => {
   const compact = pddCabinetSnapshot(t, { legacy });
   const shipment = compact.shipments[0];
   assert.equal(shipment.pickupCode, '246810');
   assert.match(shipment.station, /3号柜/);
   assert.match(shipment.platformView.station.rawName, /3号柜/);
-
-  await import(new URL(existsSync(new URL('../../core/load-core.mjs', import.meta.url))
-    ? '../../core/load-core.mjs' : '../app-source/pickcode/core/load-core.mjs', import.meta.url));
-  let state = '';
-  const dispatch = (action, payload) => {
-    const result = JSON.parse(globalThis.PickCodeCore.dispatch(state, JSON.stringify({ action, payload })));
-    state = JSON.stringify(result.state);
-    return result.result;
-  };
-  dispatch('syncMeta', { bound: true, baseUrl: 'https://fixture.example', deviceId: 'fixture', accounts: compact.accounts });
-  const view = dispatch('syncImport', { snapshot: compact, syncedAt: NOW });
-  assert.equal(view.packages[0].shipments[0].displayPickupCode, '246810');
-  assert.ok(view.codes.some(item => item.code === '246810'), 'the App creates a pickup card');
 });
 
 test('PDD cabinet-prefixed code stays unresolved when the explicit station names another cabinet', t => {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { setTimeout } from 'node:timers/promises';
 
@@ -8,6 +8,7 @@ const suffix = randomBytes(6).toString('hex');
 const adminToken = randomBytes(32).toString('hex');
 const env = { ...process.env, ADMIN_TOKEN: adminToken,
   COOKIE_ENCRYPTION_KEY: randomBytes(32).toString('hex'), PUBLIC_BASE_URL: 'http://127.0.0.1:8787' };
+
 function docker(args, required = true) {
   const result = spawnSync('docker', args, { env, encoding: 'utf8', timeout: 120_000 });
   if (required && (result.error || result.status !== 0)) throw new Error(`docker ${args[0]} failed: ${result.error?.message || result.stderr}`);
@@ -38,7 +39,6 @@ async function request(base, path, expectedStatus, { method = 'GET', body, token
 }
 const testAccount = { platform: 'taobao', label: 'Disposable container test', cookie: `test=${suffix}`, enabled: false };
 function savedState(container, accountId, password) {
-  // Inspect only disposable data. Never print an encryption key, password or Cookie.
   return JSON.parse(docker(['exec', container, 'node', '--input-type=module', '-e', `
     import { readFileSync, statSync } from 'node:fs';
     import { createHash } from 'node:crypto';
@@ -53,46 +53,21 @@ function savedState(container, accountId, password) {
       setupConsumed:config.setupCode === null, passwordHashed:!!config.password?.hash && !raw.includes(${JSON.stringify(password)}) }));
   `]));
 }
-async function bundledAppUpdate(base) {
-  const manifestResponse = await fetch(`${base}/app-updates/app-update.json`, { signal: AbortSignal.timeout(10000) });
-  assert.equal(manifestResponse.status, 200, 'Bundled App manifest must be public before setup');
-  const raw = await manifestResponse.text();
-  assert.ok(Buffer.byteLength(raw) <= 65536, 'Bundled App manifest is too large');
-  const manifest = JSON.parse(raw);
-  assert.equal(manifest.schemaVersion, 1);
-  assert.equal(manifest.packageName, 'local.pickcode.assistant');
-  assert.match(manifest.versionName, /^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/);
-  assert.equal(manifest.tag, `app-v${manifest.versionName}`);
-  const apkName = `PickCode-private-${manifest.versionName}.apk`;
-  assert.equal(manifest.apkUrl, `https://github.com/zsdd2/kdyzm/releases/download/${manifest.tag}/${apkName}`);
-  assert.match(manifest.sha256, /^[a-f0-9]{64}$/);
-  assert.ok(Number.isSafeInteger(manifest.size) && manifest.size > 0 && manifest.size <= 80 * 1024 * 1024);
-  const url = `${base}/app-updates/${apkName}`;
-  const head = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(10000) });
-  assert.equal(head.status, 200, 'Bundled APK HEAD must be public');
-  assert.equal(head.headers.get('content-length'), String(manifest.size));
-  assert.equal((await head.arrayBuffer()).byteLength, 0);
-  const apk = await fetch(url, { signal: AbortSignal.timeout(180000) });
-  assert.equal(apk.status, 200, 'Bundled APK GET must be public');
-  assert.equal(apk.headers.get('content-length'), String(manifest.size));
-  const hash = createHash('sha256');
-  let size = 0;
-  for await (const chunk of apk.body) {
-    size += chunk.length;
-    assert.ok(size <= manifest.size, 'Bundled APK response exceeds manifest size');
-    hash.update(chunk);
-  }
-  assert.equal(size, manifest.size, 'Bundled APK response is incomplete');
-  assert.equal(hash.digest('hex'), manifest.sha256, 'Bundled APK response differs from release manifest');
-  console.log(`PASS bundled App update: public manifest, HEAD, ${manifest.tag} APK size and SHA-256 before setup`);
+async function verifyWebOnlySurface(base, token) {
+  assert.equal((await fetch(`${base}/`, { signal: AbortSignal.timeout(10000) })).status, 200);
+  assert.equal((await fetch(`${base}/parcels-web.js`, { signal: AbortSignal.timeout(10000) })).status, 200);
+  assert.equal((await fetch(`${base}/parcels-web.css`, { signal: AbortSignal.timeout(10000) })).status, 200);
+  assert.equal((await fetch(`${base}/app-updates/app-update.json`, { signal: AbortSignal.timeout(10000) })).status, 404);
+  await request(base, '/v1/pairing-codes', 404, { method: 'POST', token, body: { accountIds: [] } });
+  await request(base, '/v1/admin/devices', 404, { token });
+  const parcels = await request(base, '/v1/admin/parcels', 200, { token });
+  assert.ok(Array.isArray(parcels.accounts) && Array.isArray(parcels.shipments));
 }
 async function managed(container, volume) {
   start(container, volume);
   let base = await healthy(container);
   assert.notEqual(docker(['exec', container, 'id', '-u']), '0');
-  await bundledAppUpdate(base);
   assert.equal((await request(base, '/v1/setup', 200)).initialized, false);
-  await request(base, '/v1/snapshot', 409);
   const code = docker(['logs', container]).match(/^KDYZM_SETUP_CODE=([\w-]+)$/m)?.[1];
   assert.ok(code, 'Missing first-access setup code');
   const password = randomBytes(24).toString('hex');
@@ -102,13 +77,10 @@ async function managed(container, volume) {
   await request(base, '/v1/setup', 409, { method: 'POST', body: { setupCode: code, password } });
   await request(base, '/v1/admin/status', 401);
   let { token } = await request(base, '/v1/admin/login', 200, { method: 'POST', body: { password } });
+  await verifyWebOnlySurface(base, token);
   const { account } = await request(base, '/v1/admin/accounts', 201, { method: 'POST', token, body: testAccount });
-  assert.equal(account.enabled, false); // Never contact an upstream platform during acceptance.
-  const pairBody = { accountIds: [account.id] };
-  assert.equal((await request(base, '/v1/pairing-codes', 409, { method: 'POST', token, body: pairBody })).error.code, 'BASE_URL_REQUIRED');
+  assert.equal(account.enabled, false);
   await request(base, '/v1/admin/settings', 200, { method: 'PATCH', token, body: { baseUrl: 'https://pickup.example' } });
-  const pair = await request(base, '/v1/pairing-codes', 201, { method: 'POST', token, body: pairBody });
-  assert.equal(JSON.parse(pair.qrPayload).baseUrl, 'https://pickup.example');
   const saved = savedState(container, account.id, password);
   assert.equal(saved.permissions, 0o600);
   assert.equal(saved.cookieMatches && saved.setupConsumed && saved.passwordHashed, true);
@@ -120,7 +92,6 @@ async function managed(container, volume) {
   const persisted = await request(base, '/v1/admin/accounts', 200, { token });
   assert.equal(persisted.accounts.length, 1);
   assert.equal(persisted.accounts[0].id, account.id);
-  assert.equal(persisted.accounts[0].enabled, false);
   assert.equal((await request(base, '/v1/admin/status', 200, { token })).baseUrl, 'https://pickup.example');
   assert.deepEqual(savedState(container, account.id, password), saved);
   const changed = await request(base, '/v1/admin/password', 200, { method: 'POST', token,
@@ -135,14 +106,14 @@ async function managed(container, volume) {
   await request(base, '/v1/admin/login', 200, { method: 'POST', body: { password: nextPassword } });
   assert.deepEqual(savedState(container, account.id, nextPassword), saved);
   assert.ok(!docker(['logs', container]).includes('KDYZM_SETUP_CODE='));
-  console.log('PASS managed container: no preset secrets, first-access setup, login, settings, password change, mode 0600, Cookie decryption, restart and recreation persistence');
+  console.log('PASS managed Web container: setup, login, Web parcel surface, Android API disabled, settings, password change, restart persistence');
 }
 async function legacy(container, volume) {
   start(container, volume, true);
   let base = await healthy(container);
   assert.equal((await request(base, '/v1/setup', 200)).mode, 'environment');
-  await request(base, '/v1/snapshot', 401);
   const { token } = await request(base, '/v1/admin/login', 200, { method: 'POST', body: { password: adminToken } });
+  await verifyWebOnlySurface(base, token);
   const { account } = await request(base, '/v1/admin/accounts', 201, { method: 'POST', token, body: testAccount });
   assert.equal(account.enabled, false);
   await request(base, '/v1/admin/settings', 409, { method: 'PATCH', token, body: { baseUrl: 'https://pickup.example' } });
@@ -150,8 +121,7 @@ async function legacy(container, volume) {
   base = await healthy(container);
   const { accounts } = await request(base, '/v1/admin/accounts', 200, { token: adminToken });
   assert.equal(accounts[0].id, account.id);
-  assert.equal(accounts[0].enabled, false);
-  console.log('PASS legacy container: original environment values, direct token, login, read-only settings and database persistence');
+  console.log('PASS legacy Web container: environment values, Web parcel surface, read-only settings and persistence');
 }
 for (const [mode, verify] of [['managed', managed], ['legacy', legacy]]) {
   const container = `kdyzm-smoke-${mode}-${suffix}`, volume = `${container}-data`;

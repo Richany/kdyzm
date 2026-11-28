@@ -1,7 +1,7 @@
 FROM node:24.13.0-bookworm-slim
-LABEL org.opencontainers.image.source="https://github.com/zsdd2/kdyzm" \
-      org.opencontainers.image.title="kdyzm" \
-      org.opencontainers.image.description="Personal parcel and pickup-code sync service" \
+LABEL org.opencontainers.image.source="https://github.com/Richany/kdyzm" \
+      org.opencontainers.image.title="kdyzm-web" \
+      org.opencontainers.image.description="Personal multi-account parcel and pickup-code Web console (forked from zsdd2/kdyzm)" \
       org.opencontainers.image.version="3.2.8"
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -9,7 +9,6 @@ RUN npm ci --omit=dev && npm cache clean --force
 COPY src ./src
 COPY scripts/confirm-shipment-replacement.mjs ./scripts/confirm-shipment-replacement.mjs
 COPY public ./public
-COPY app-updates ./app-updates
 COPY licenses ./licenses
 COPY LICENSE ./LICENSE
 RUN mkdir -p /data && chown node:node /data

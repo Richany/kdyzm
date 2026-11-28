@@ -5,7 +5,7 @@ let token = '';
 let adminSignedIn = false;
 let authMode = 'full';
 let needsSetup = false;
-let adminUsername = 'admin';
+let adminUsername = '';
 let pendingPage = 'parcels';
 let accounts = [];
 let families = [];
@@ -60,8 +60,8 @@ function hasAdminSession() { return authMode === 'none' || adminSignedIn || Bool
 function updateSideAuthUi() {
   const signed = hasAdminSession();
   const isNone = authMode === 'none';
-  if ($('side-avatar')) $('side-avatar').textContent = signed ? (adminUsername.slice(0, 1).toUpperCase() || '管') : '访';
-  if ($('side-role-name')) $('side-role-name').textContent = isNone ? '内网免登' : signed ? adminUsername : '访客查看';
+  if ($('side-avatar')) $('side-avatar').textContent = signed ? ((adminUsername || '管').slice(0, 1).toUpperCase()) : '访';
+  if ($('side-role-name')) $('side-role-name').textContent = isNone ? '内网免登' : signed ? (adminUsername || '管理员') : '访客查看';
   if ($('side-role-desc')) $('side-role-desc').textContent = isNone ? 'Web 工作台' : signed ? '30天免重登' : '仅查看包裹';
   if ($('side-login')) $('side-login').hidden = signed;
   if ($('logout')) $('logout').hidden = !signed || isNone;
@@ -144,7 +144,8 @@ function showLogin(canReturn = authMode === 'readonly') {
   $('auth-shell').hidden = false;
   $('workspace').hidden = true;
   $('loading-panel').hidden = true; $('setup-panel').hidden = true; $('login-panel').hidden = false;
-  if ($('login-username')) $('login-username').value = adminUsername || 'admin';
+  if ($('login-username')) $('login-username').value = '';
+  if ($('admin-token')) $('admin-token').value = '';
   if ($('login-back-parcels')) $('login-back-parcels').hidden = !canReturn;
   $('login-label').textContent = configurationMode === 'environment' ? '管理员密钥 (ADMIN_TOKEN)' : '管理员密码';
   $('login-hint').textContent = configurationMode === 'environment'
@@ -172,11 +173,11 @@ function clearSession(returnToParcels = false) {
   logisticsAdmin?.reset();
   pickupCompletionAdmin?.reset();
   stopPolling(); syncSubmitting.clear(); syncRows.clear(); pollingError = '';
-  token = ''; adminSignedIn = false; accounts = []; families = []; selectedFamily = ''; baseUrl = ''; settingsDirty = false;
+  token = ''; adminSignedIn = false; adminUsername = ''; accounts = []; families = []; selectedFamily = ''; baseUrl = ''; settingsDirty = false;
   for (const id of ['account-dialog', 'family-dialog', 'parcel-detail-dialog', 'browser-login-dialog']) if ($(id)?.open) $(id).close();
   for (const form of document.forms) form.reset();
-  if ($('login-username')) $('login-username').value = adminUsername || 'admin';
-  if ($('setup-username')) $('setup-username').value = adminUsername || 'admin';
+  if ($('login-username')) $('login-username').value = '';
+  if ($('setup-username')) $('setup-username').value = '';
   $('setup-confirm').setCustomValidity(''); $('confirm-password').setCustomValidity('');
   resetForm();
   $('accounts').replaceChildren();
@@ -205,10 +206,8 @@ async function checkSetup() {
     configurationMode = session.mode;
     authMode = session.authMode || 'full';
     needsSetup = Boolean(session.needsSetup);
-    adminUsername = session.username || 'admin';
+    adminUsername = session.username || '';
     adminSignedIn = Boolean(session.authenticated);
-    if ($('login-username')) $('login-username').value = adminUsername;
-    if ($('setup-username')) $('setup-username').value = adminUsername;
     updateSideAuthUi();
 
     if (adminSignedIn) {
@@ -469,11 +468,11 @@ submit('family-form', async () => {
 });
 submit('setup-form', async () => {
   const address = validateBaseUrl($('setup-base-url').value);
-  const username = ($('setup-username')?.value || 'admin').trim();
+  const username = ($('setup-username')?.value || '').trim();
   try {
     await api('/v1/setup', { method: 'POST', body: JSON.stringify({ setupCode: $('setup-code').value.trim(), username, password: $('setup-password').value, baseUrl: address }) }, false);
-    needsSetup = false; adminUsername = username;
-    $('setup-form').reset(); showLogin(); notice('初始化完成，请使用刚设置的用户名与密码登录。'); $('admin-token').focus();
+    needsSetup = false; adminUsername = '';
+    $('setup-form').reset(); showLogin(); notice('初始化完成，请手动输入刚设置的用户名与密码登录。'); $('login-username')?.focus();
   } catch (error) {
     if (error.status === 409) await checkSetup();
     throw error;
@@ -485,13 +484,14 @@ submit('login-form', async () => {
     const payload = username ? { username, password: $('admin-token').value } : { password: $('admin-token').value };
     const session = await api('/v1/admin/login', { method: 'POST', body: JSON.stringify(payload) }, false);
     token = session.token; adminSignedIn = true;
+    adminUsername = session.username || username || '管理员';
     await refresh();
     if (!hasAdminSession()) return;
     notice('');
     enterWorkspace(pendingPage || 'parcels');
     pendingPage = 'parcels';
   } catch (error) { clearSession(false); throw error; }
-  finally { $('admin-token').value = ''; }
+  finally { if ($('login-username')) $('login-username').value = ''; $('admin-token').value = ''; }
 });
 $('retry-setup').addEventListener('click', event => run(checkSetup, event.currentTarget));
 $('side-login')?.addEventListener('click', () => { pendingPage = 'accounts'; if (needsSetup) showSetup(true); else showLogin(true); });

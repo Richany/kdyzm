@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createService } from '../src/service.mjs';
 
 const KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
@@ -92,12 +93,16 @@ test('AUTH_MODE=readonly allows unauthenticated parcel viewing/actions while pro
     shipments: [{ platformOrderId: 'P1', waybillNo: 'YT001', carrier: '圆通', status: 'arrived', pickupCode: '1-2-3456', arrivalAt: now - 1000, logisticsState: 'ok', logisticsCheckedAt: now }],
   });
 
-  // Unauthenticated session reports canViewParcels=true, authenticated=false
+  // Unauthenticated session reports canViewParcels=true, authenticated=false, and NEVER exposes username
   const session0 = await req('/v1/web/session');
   assert.equal(session0.status, 200);
   assert.equal(session0.json.authMode, 'readonly');
   assert.equal(session0.json.canViewParcels, true);
   assert.equal(session0.json.authenticated, false);
+  assert.equal(session0.json.username, '');
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /id="login-username"[^>]*value=/);
+  assert.doesNotMatch(html, /id="setup-username"[^>]*value=/);
 
   // Parcels & mark picked work without login
   const parcels = await req('/v1/admin/parcels');
@@ -119,8 +124,11 @@ test('AUTH_MODE=readonly allows unauthenticated parcel viewing/actions while pro
   assert.match(login.setCookie, /Max-Age=2592000/);
 
   const cookie = login.setCookie.split(';')[0];
-  // Cookie authenticates all admin routes without x-admin-token header
+  // Cookie authenticates all admin routes without x-admin-token header, and authenticated /v1/web/session returns username
   assert.equal((await req('/v1/admin/accounts', { cookie })).status, 200);
+  const sessionAuthed = await req('/v1/web/session', { cookie });
+  assert.equal(sessionAuthed.json.authenticated, true);
+  assert.equal(sessionAuthed.json.username, 'admin');
   const createdFam = await req('/v1/admin/families', { method: 'POST', cookie, body: { name: '小号分组' } });
   assert.equal(createdFam.status, 201);
 
@@ -190,6 +198,13 @@ test('browser login session supports interactive click/type/drag, blocks non-pla
     body: { platform: 'pdd', familyId: fam.id, label: '拼多多网页登录号' },
   });
   const id2 = pdd2.json.sessionId;
+
+  // PDD quick SMS endpoints accept valid phone/code and reject invalid phone or non-PDD platforms
+  assert.equal((await req(`/v1/admin/browser-login/${id2}/input`, { method: 'POST', body: { type: 'pdd-send-code', phone: 'abc' } })).status, 400);
+  const pddSms = await req(`/v1/admin/browser-login/${id2}/input`, { method: 'POST', body: { type: 'pdd-send-code', phone: '13800138000' } });
+  assert.equal(pddSms.status, 200);
+  const pddSubmit = await req(`/v1/admin/browser-login/${id2}/input`, { method: 'POST', body: { type: 'pdd-login', phone: '13800138000', code: '123456' } });
+  assert.equal(pddSubmit.status, 200);
 
   // SSRF protection: reject non-platform URL
   const badGoto = await req(`/v1/admin/browser-login/${id2}/input`, { method: 'POST', body: { type: 'goto', url: 'http://127.0.0.1:8787/health' } });

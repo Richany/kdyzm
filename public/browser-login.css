@@ -20,6 +20,10 @@
 .bl-input-bar{display:flex;gap:6px;flex-wrap:wrap;width:100%;align-items:center}
 .bl-input-bar input{flex:1 1 200px;margin-top:0;min-height:38px;padding:8px 10px}
 .bl-input-bar button{min-height:38px;padding:7px 12px;font-size:12px}
+.bl-pdd-panel{display:flex;flex-direction:column;gap:8px;width:100%;padding:10px 12px;background:#f7faff;border:1px solid #d9e5fc;border-radius:10px}
+.bl-pdd-row{display:flex;gap:8px;width:100%;align-items:center}
+.bl-pdd-row input{flex:1 1 160px;margin-top:0;min-height:38px;padding:8px 10px;background:#fff}
+.bl-pdd-row button{flex:none;min-height:38px;padding:7px 14px;font-size:12px;white-space:nowrap}
 .bl-tips{font-size:11px;color:var(--muted);width:100%;line-height:1.6}
 .bl-footer{display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between;width:100%;padding-top:10px;border-top:1px solid var(--line)}
 .bl-url{font:10px Consolas,monospace;color:var(--muted);width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

@@ -251,7 +251,7 @@ export function createService({ filename = ':memory:', encryptionKey, adminToken
           authMode,
           authenticated,
           canViewParcels: authMode === 'none' || authMode === 'readonly' || authenticated,
-          username: configuration.username,
+          username: authenticated ? configuration.username : '',
           webOnly: !enableDeviceApi,
           browserLoginAvailable: browserLogin.isAvailable(),
         });

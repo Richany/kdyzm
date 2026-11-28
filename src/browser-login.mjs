@@ -15,46 +15,56 @@ const CHROMIUM_CANDIDATES = [
   '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
 ].filter(Boolean);
 
+const DESKTOP_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
+const ANDROID_MOBILE_UA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.6723.107 Mobile Safari/537.36';
+
 const PLATFORM_CONFIG = {
   taobao: {
     label: '淘宝',
+    layout: 'desktop',
     loginUrl: 'https://login.taobao.com/member/login.jhtml',
-    viewport: { width: 460, height: 700 },
-    userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
+    viewport: { width: 1080, height: 720 },
+    userAgent: DESKTOP_UA,
     isMobile: false,
+    deviceScaleFactor: 1,
     cookieUrls: ['https://taobao.com', 'https://h5api.m.taobao.com', 'https://buyertrade.taobao.com', 'https://pages-g.m.taobao.com'],
     allowedHosts: /(?:^|\.)(?:taobao\.com|tmall\.com|alipay\.com|alibaba\.com|mmstat\.com)$/i,
-    tips: '可直接在画面中扫码、输手机号收验证码或账密登录；登录成功后会自动捕获 Cookie 并保存。',
+    tips: '左侧可直接用淘宝 App 扫码登录，右侧可切换「短信登录」输手机号收验证码；登录成功后自动抓取 Cookie 并关闭窗口。',
     shortcuts: [
-      { label: '登录页', url: 'https://login.taobao.com/member/login.jhtml' },
+      { label: '扫码 / 短信登录页', url: 'https://login.taobao.com/member/login.jhtml' },
       { label: '已买到的宝贝', url: 'https://buyertrade.taobao.com/trade/itemlist/list_bought_items.htm' },
     ],
   },
   pdd: {
     label: '拼多多',
-    loginUrl: 'https://mobile.yangkeduo.com/login.html',
-    viewport: { width: 390, height: 740 },
-    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
+    layout: 'mobile',
+    loginUrl: 'https://mobile.yangkeduo.com/orders.html',
+    viewport: { width: 390, height: 580 },
+    userAgent: ANDROID_MOBILE_UA,
     isMobile: true,
+    deviceScaleFactor: 2,
+    autoTapText: '手机登录',
     cookieUrls: ['https://mobile.yangkeduo.com', 'https://yangkeduo.com', 'https://m.pinduoduo.net'],
     allowedHosts: /(?:^|\.)(?:yangkeduo\.com|pinduoduo\.com|pinduoduo\.net)$/i,
-    tips: '点击手机号输入框后，可用下方“输入文本”快捷发送手机号与短信验证码；支持按住拖动滑块。',
+    tips: '点击「手机号码」输入框后，可直接打字或在下方输入框点「发送文字」填入手机号，勾选协议后点「发送验证码」即可完成登录。',
     shortcuts: [
-      { label: '登录页', url: 'https://mobile.yangkeduo.com/login.html' },
-      { label: '我的订单', url: 'https://mobile.yangkeduo.com/orders.html' },
+      { label: '重新打开登录页', url: 'https://mobile.yangkeduo.com/orders.html' },
+      { label: '包裹取件页', url: 'https://m.pinduoduo.net/mdkd/package?tab=ID_CODE' },
     ],
   },
   jd: {
     label: '京东',
+    layout: 'desktop',
     loginUrl: 'https://passport.jd.com/new/login.aspx?ReturnUrl=https%3A%2F%2Forder.jd.com%2Fcenter%2Flist.action',
-    viewport: { width: 460, height: 700 },
-    userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
+    viewport: { width: 1080, height: 720 },
+    userAgent: DESKTOP_UA,
     isMobile: false,
+    deviceScaleFactor: 1,
     cookieUrls: ['https://jd.com', 'https://order.jd.com', 'https://api.m.jd.com', 'https://details.jd.com'],
     allowedHosts: /(?:^|\.)(?:jd\.com|360buy\.com)$/i,
-    tips: '支持京东 App 扫码或切换短信/账号登录；成功后会自动跳转订单页并提取 Cookie。',
+    tips: '左侧可直接用京东 App 扫码登录，右侧可切换「短信登录」输手机号收验证码；登录成功跳转订单页后自动保存 Cookie。',
     shortcuts: [
-      { label: '桌面登录页', url: 'https://passport.jd.com/new/login.aspx?ReturnUrl=https%3A%2F%2Forder.jd.com%2Fcenter%2Flist.action' },
+      { label: '扫码 / 短信登录页', url: 'https://passport.jd.com/new/login.aspx?ReturnUrl=https%3A%2F%2Forder.jd.com%2Fcenter%2Flist.action' },
       { label: '我的订单', url: 'https://order.jd.com/center/list.action' },
     ],
   },
@@ -172,6 +182,29 @@ export function createBrowserLoginManager({ store, jobs, fixture = false, now = 
     return saved;
   }
 
+  async function captureFrame(session) {
+    const buffer = await session.page.screenshot({ type: 'jpeg', quality: 78 });
+    return {
+      status: 'ready',
+      url: session.page.url(),
+      image: `data:image/jpeg;base64,${buffer.toString('base64')}`,
+    };
+  }
+
+  async function maybeAutoTap(page, textLabel) {
+    if (!textLabel || typeof page.getByText !== 'function') return;
+    try {
+      const locator = page.getByText(textLabel).first();
+      await locator.waitFor({ state: 'visible', timeout: 3500 });
+      const box = await locator.boundingBox();
+      if (box) {
+        if (page.touchscreen?.tap) await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+        else await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        await new Promise(resolve => setTimeout(resolve, 600));
+      }
+    } catch { /* Landing page may already show inputs or use a different layout. */ }
+  }
+
   async function start(body) {
     if (closed) fail(503, 'SERVICE_CLOSING', '服务正在关闭');
     onlyKeys(body, ['platform', 'familyId', 'label', 'accountId']);
@@ -197,15 +230,18 @@ export function createBrowserLoginManager({ store, jobs, fixture = false, now = 
         userAgent: cfg.userAgent,
         isMobile: cfg.isMobile,
         hasTouch: cfg.isMobile,
+        deviceScaleFactor: cfg.deviceScaleFactor || 1,
         locale: 'zh-CN',
         timezoneId: 'Asia/Shanghai',
       });
-      await context.addInitScript(() => {
+      await context.addInitScript(mobile => {
         Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-      });
+        Object.defineProperty(navigator, 'languages', { get: () => ['zh-CN', 'zh', 'en'] });
+        if (mobile) Object.defineProperty(navigator, 'platform', { get: () => 'Linux armv8l' });
+        window.chrome = window.chrome || { runtime: {} };
+      }, cfg.isMobile);
       const page = await context.newPage();
       page.setDefaultTimeout(15000);
-      // Keep popups inside the same remote login viewport so users can complete OAuth/SMS flows seamlessly.
       context.on('page', async popup => {
         try {
           await popup.waitForLoadState('domcontentloaded', { timeout: 5000 });
@@ -215,6 +251,7 @@ export function createBrowserLoginManager({ store, jobs, fixture = false, now = 
         } catch {}
       });
       await page.goto(cfg.loginUrl, { waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
+      if (cfg.autoTapText) await maybeAutoTap(page, cfg.autoTapText);
       const session = {
         id: randomUUID(),
         platform,
@@ -235,6 +272,7 @@ export function createBrowserLoginManager({ store, jobs, fixture = false, now = 
         sessionId: session.id,
         platform,
         platformLabel: cfg.label,
+        layout: cfg.layout,
         width: cfg.viewport.width,
         height: cfg.viewport.height,
         tips: cfg.tips,
@@ -250,12 +288,7 @@ export function createBrowserLoginManager({ store, jobs, fixture = false, now = 
     const session = getActive(id);
     const saved = await checkAndSaveIfReady(session);
     if (saved) return { status: 'saved', account: saved };
-    const buffer = await session.page.screenshot({ type: 'jpeg', quality: 72 });
-    return {
-      status: 'ready',
-      url: session.page.url(),
-      image: `data:image/jpeg;base64,${buffer.toString('base64')}`,
-    };
+    return captureFrame(session);
   }
 
   async function input(id, body) {
@@ -266,7 +299,9 @@ export function createBrowserLoginManager({ store, jobs, fixture = false, now = 
     const clamp = (value, max) => Math.max(0, Math.min(max, Math.round(Number(value) || 0)));
     const { width, height } = cfg.viewport;
     if (kind === 'click') {
-      await session.page.mouse.click(clamp(body.x, width), clamp(body.y, height));
+      const cx = clamp(body.x, width), cy = clamp(body.y, height);
+      if (cfg.isMobile && session.page.touchscreen?.tap) await session.page.touchscreen.tap(cx, cy);
+      else await session.page.mouse.click(cx, cy);
     } else if (kind === 'type') {
       const content = typeof body.text === 'string' ? body.text.slice(0, 200) : '';
       if (!content) fail(400, 'INVALID_INPUT', '请输入内容');
@@ -280,13 +315,14 @@ export function createBrowserLoginManager({ store, jobs, fixture = false, now = 
       const x2 = clamp(body.x2, width), y2 = clamp(body.y2, height);
       await session.page.mouse.move(x1, y1);
       await session.page.mouse.down();
-      await session.page.mouse.move(x2, y2, { steps: 16 });
+      await session.page.mouse.move(x2, y2, { steps: 18 });
       await session.page.mouse.up();
     } else if (kind === 'scroll') {
       const delta = Math.max(-800, Math.min(800, Math.round(Number(body.deltaY) || 0)));
       await session.page.mouse.wheel(0, delta);
     } else if (kind === 'reload') {
       await session.page.reload({ waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
+      if (cfg.autoTapText) await maybeAutoTap(session.page, cfg.autoTapText);
     } else if (kind === 'goto') {
       const target = text(body.url, '地址', 500);
       let parsed;
@@ -295,13 +331,14 @@ export function createBrowserLoginManager({ store, jobs, fixture = false, now = 
         fail(403, 'URL_NOT_ALLOWED', '仅允许访问对应电商平台官方页面');
       }
       await session.page.goto(parsed.toString(), { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
+      if (cfg.autoTapText && target === cfg.loginUrl) await maybeAutoTap(session.page, cfg.autoTapText);
     } else {
       fail(400, 'INVALID_INPUT', '不支持的交互类型');
     }
-    await new Promise(resolve => setTimeout(resolve, 180));
+    await new Promise(resolve => setTimeout(resolve, 220));
     const saved = await checkAndSaveIfReady(session);
     if (saved) return { status: 'saved', account: saved };
-    return { status: 'ready', url: session.page.url() };
+    return captureFrame(session);
   }
 
   async function capture(id) {

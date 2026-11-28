@@ -24,6 +24,9 @@ function createMockBrowser() {
       up: async () => { actions.push({ op: 'up' }); },
       wheel: async (dx, dy) => { actions.push({ op: 'wheel', dx, dy }); },
     },
+    touchscreen: {
+      tap: async (x, y) => { actions.push({ op: 'tap', x, y }); },
+    },
     keyboard: {
       insertText: async text => { actions.push({ op: 'insertText', text }); },
       press: async key => { actions.push({ op: 'press', key }); },
@@ -149,33 +152,58 @@ test('browser login session supports interactive click/type/drag, blocks non-pla
   assert.equal(started.status, 201);
   const id = started.json.sessionId;
   assert.equal(started.json.platform, 'pdd');
+  assert.equal(started.json.layout, 'mobile');
+  assert.equal(started.json.width, 390);
 
   const frame1 = await req(`/v1/admin/browser-login/${id}/screen`);
   assert.equal(frame1.status, 200);
   assert.equal(frame1.json.status, 'ready');
   assert.match(frame1.json.image, /^data:image\/jpeg;base64,/);
 
-  // Interactive click, type, drag
-  await req(`/v1/admin/browser-login/${id}/input`, { method: 'POST', body: { type: 'click', x: 120, y: 200 } });
+  // Interactive tap (mobile), type, drag all return fresh screenshot frames
+  const clickRes = await req(`/v1/admin/browser-login/${id}/input`, { method: 'POST', body: { type: 'click', x: 120, y: 200 } });
+  assert.equal(clickRes.status, 200);
+  assert.match(clickRes.json.image, /^data:image\/jpeg;base64,/);
   await req(`/v1/admin/browser-login/${id}/input`, { method: 'POST', body: { type: 'type', text: '13800138000' } });
   await req(`/v1/admin/browser-login/${id}/input`, { method: 'POST', body: { type: 'drag', x1: 50, y1: 300, x2: 260, y2: 300 } });
-  assert.ok(mock.actions.some(a => a.op === 'click' && a.x === 120));
+  assert.ok(mock.actions.some(a => a.op === 'tap' && a.x === 120));
   assert.ok(mock.actions.some(a => a.op === 'insertText' && a.text === '13800138000'));
   assert.ok(mock.actions.some(a => a.op === 'down'));
 
+  // Taobao & JD start in full desktop 1080x720 viewport so QR codes are uncropped
+  const tbStart = await req('/v1/admin/browser-login/start', { method: 'POST', body: { platform: 'taobao' } });
+  assert.equal(tbStart.status, 201);
+  assert.equal(tbStart.json.layout, 'desktop');
+  assert.equal(tbStart.json.width, 1080);
+  assert.equal(tbStart.json.height, 720);
+  await req(`/v1/admin/browser-login/${tbStart.json.sessionId}/input`, { method: 'POST', body: { type: 'click', x: 500, y: 300 } });
+  assert.ok(mock.actions.some(a => a.op === 'click' && a.x === 500));
+
+  const jdStart = await req('/v1/admin/browser-login/start', { method: 'POST', body: { platform: 'jd' } });
+  assert.equal(jdStart.status, 201);
+  assert.equal(jdStart.json.layout, 'desktop');
+  assert.equal(jdStart.json.width, 1080);
+
+  // Restart PDD session to verify SSRF block + auto-save on valid cookies
+  const pdd2 = await req('/v1/admin/browser-login/start', {
+    method: 'POST',
+    body: { platform: 'pdd', familyId: fam.id, label: '拼多多网页登录号' },
+  });
+  const id2 = pdd2.json.sessionId;
+
   // SSRF protection: reject non-platform URL
-  const badGoto = await req(`/v1/admin/browser-login/${id}/input`, { method: 'POST', body: { type: 'goto', url: 'http://127.0.0.1:8787/health' } });
+  const badGoto = await req(`/v1/admin/browser-login/${id2}/input`, { method: 'POST', body: { type: 'goto', url: 'http://127.0.0.1:8787/health' } });
   assert.equal(badGoto.status, 403);
 
   // Capture before login completes returns 409
-  assert.equal((await req(`/v1/admin/browser-login/${id}/capture`, { method: 'POST', body: {} })).status, 409);
+  assert.equal((await req(`/v1/admin/browser-login/${id2}/capture`, { method: 'POST', body: {} })).status, 409);
 
   // Simulate user completing SMS login -> cookies appear -> screen poll auto-saves and destroys browser
   mock.setCookies([
     { name: 'pdd_user_id', value: '88886666' },
     { name: 'PDDAccessToken', value: 'PDD_VALID_TOKEN_XYZ' },
   ]);
-  const done = await req(`/v1/admin/browser-login/${id}/screen`);
+  const done = await req(`/v1/admin/browser-login/${id2}/screen`);
   assert.equal(done.status, 200);
   assert.equal(done.json.status, 'saved');
   assert.equal(done.json.account.label, '拼多多网页登录号');

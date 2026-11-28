@@ -148,41 +148,10 @@ async function browser(hash = '') {
   return { state, elements, requests, timeouts, intervals, location, login, tick, visibility, dispatch, api: context.adminTest };
 }
 
-test('reverse cookie request accepts base64url symbols, waits for login, and ignores invalid fragments', async () => {
-  const valid = `CR-${'a'.repeat(41)}_-`;
-  const page = await browser(`#cookie-sync-request=${valid}`);
-  assert.equal(page.location.hash, '');
-  assert.equal(page.requests.some(request => request.path.includes('/cookie-sync/families/requests/')), false);
-  page.state.cookieRequest = { requestId: 'r1', name: '测试浏览器', platforms: ['jd'], expiresAt: NOW + 600000, status: 'pending' };
-  await page.login();
-  await settle();
-  assert.equal(page.requests.filter(request => request.path.endsWith(valid)).length, 1, JSON.stringify(page.requests.map(request => request.path)));
-  assert.equal(page.elements.get('cookie-sync-request-approve').disabled, true);
-  page.elements.get('cookie-sync-request-family').value = 'f'; await page.dispatch(page.elements.get('cookie-sync-request-family'), 'change');
-  assert.equal(page.elements.get('cookie-sync-request-approve').disabled, false);
-  await page.dispatch(page.elements.get('cookie-sync-request-approve'), 'click');
-  assert.equal(page.requests.at(-1).path, `/v1/admin/cookie-sync/families/requests/${valid}/approve`);
-  assert.equal(page.elements.get('cookie-sync-request-approve').disabled, true);
-
-  const invalid = await browser('#cookie-sync-request=CR-invalid');
-  await invalid.login();
-  assert.equal(invalid.requests.some(request => request.path.includes('/cookie-sync/families/requests/')), false);
-  const malformed = await browser('#cookie-sync-request=CR-%E0%A4%A');
-  await malformed.login();
-  assert.equal(malformed.requests.some(request => request.path.includes('/cookie-sync/families/requests/')), false);
-});
-
-test('empty-role request survives the create-role transition for later approval', async () => {
-  const valid = `CR-${'b'.repeat(43)}`; const page = await browser(`#cookie-sync-request=${valid}`);
-  page.state.cookieRequest = { requestId: 'r2', name: '空角色浏览器', platforms: ['taobao'], expiresAt: NOW + 600000, status: 'pending' }; page.state.families = [];
-  await page.login(); await settle();
-  assert.equal(page.elements.get('cookie-sync-request-create-button').hidden, false);
-  page.elements.get('cookie-sync-request-dialog').deferCloseEvent = true;
-  await page.dispatch(page.elements.get('cookie-sync-request-create-button'), 'click');
-  assert.equal(page.elements.get('family-dialog').open, true);
-  page.elements.get('family-name').value = '新角色'; await page.dispatch(page.elements.get('family-form'), 'submit'); await settle();
-  assert.equal(page.elements.get('cookie-sync-request-dialog').open, true);
-  assert.equal(page.elements.get('cookie-sync-request-approve').disabled, true);
+test('account workspace omits removed Chrome extension sync dialogs', async () => {
+  const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /id="family-cookie-sync"/);
+  assert.doesNotMatch(html, /id="cookie-sync-panel"/);
 });
 
 test('polling restores external jobs, advances states, preserves form drafts, and sends only GET', async () => {

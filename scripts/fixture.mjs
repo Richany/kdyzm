@@ -80,6 +80,7 @@ const service = createService({
   fixture: true,
   scheduler: false,
   enableDeviceApi: false,
+  authMode: (process.env.AUTH_MODE || 'readonly').trim().toLowerCase(),
   corsOrigins: (process.env.CORS_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173').split(','),
   collector: async account => demoByAccount[account.id] || demoByAccount['fixture-taobao'],
 });

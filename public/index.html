@@ -1,19 +1,20 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>取件助手 · Web 快递工作台</title><link rel="stylesheet" href="/admin.css"><link rel="stylesheet" href="/station-admin.css"><link rel="stylesheet" href="/parcels-web.css"></head><body>
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>取件助手 · Web 快递工作台</title><link rel="stylesheet" href="/admin.css"><link rel="stylesheet" href="/station-admin.css"><link rel="stylesheet" href="/parcels-web.css"><link rel="stylesheet" href="/browser-login.css"></head><body>
 <div id="notice" role="status" aria-live="polite"></div><div id="auth-shell"><div class="auth-brand"><span class="mark">▱</span>取件助手 <small>__SERVER_VERSION__ · Web</small></div>    <section id="loading-panel" aria-busy="true"><h2>正在检查服务</h2><p id="loading-message" class="hint">正在读取初始化状态…</p><button id="retry-setup" class="secondary" hidden>重新连接</button></section>
     <section id="setup-panel" hidden><h2>首次使用设置</h2>
-      <p class="hint" id="setup-code-hint">请从服务的容器日志中获取一次性初始化码。初始化后使用管理员密码登录。</p>
-      <form id="setup-form">
+      <p class="hint" id="setup-code-hint">请从服务的容器日志中获取一次性初始化码。初始化后可使用用户名与密码登录管理后台（支持浏览器与 iOS 钥匙链自动保存）。</p>
+      <form id="setup-form" method="post" action="/v1/setup">
         <label>初始化码<input id="setup-code" type="password" autocomplete="off" required maxlength="256" aria-describedby="setup-code-hint"></label>
-        <div class="row"><label>管理员密码<input id="setup-password" type="password" autocomplete="new-password" required minlength="12" maxlength="128" aria-describedby="password-hint"></label><label>确认密码<input id="setup-confirm" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></label></div>
+        <label>管理员用户名<input id="setup-username" name="username" type="text" autocomplete="username" value="admin" required maxlength="64"></label>
+        <div class="row"><label>管理员密码<input id="setup-password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128" aria-describedby="password-hint"></label><label>确认密码<input id="setup-confirm" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></label></div>
         <p id="password-hint" class="hint">密码长度为 12–128 个字符，请妥善保存。</p>
         <label>HTTPS 服务地址（可选，仅 Chrome 插件远程同步时需要）<input id="setup-base-url" type="url" autocomplete="url" placeholder="https://pickcode.example.com" aria-describedby="setup-url-hint"></label>
         <p id="setup-url-hint" class="hint">纯内网网页查看快递可直接留空；后续如需使用 Chrome 插件远程同步 Cookie，可随时在“服务设置”中补充。</p>
-        <button>完成初始化</button>
+        <div class="actions"><button>完成初始化</button><button id="setup-back-parcels" type="button" class="secondary" hidden>返回看包裹</button></div>
       </form>
     </section>
-    <section id="login-panel" hidden><h2>管理员登录</h2><form id="login-form"><label><span id="login-label">管理员密码</span><input id="admin-token" type="password" autocomplete="current-password" required aria-describedby="login-hint"></label><button>进入工作台</button></form><p id="login-hint" class="hint">输入初始化时设置的密码。登录凭证只在当前页面内存中保留，刷新页面后需重新登录。</p></section>
+    <section id="login-panel" hidden><h2>管理员登录</h2><form id="login-form" method="post" action="/v1/admin/login"><label id="login-username-row"><span>用户名</span><input id="login-username" name="username" type="text" autocomplete="username" value="admin" required maxlength="64"></label><label><span id="login-label">管理员密码</span><input id="admin-token" name="password" type="password" autocomplete="current-password" required aria-describedby="login-hint"></label><div class="actions"><button>登录管理后台</button><button id="login-back-parcels" type="button" class="secondary" hidden>返回看包裹</button></div></form><p id="login-hint" class="hint">登录成功后 30 天内免重登，刷新网页或重启容器不会掉线，支持 iOS 钥匙链与浏览器密码自动填充。</p></section>
 </div>
-<div id="workspace" hidden><div class="shell"><aside class="sidebar"><div class="brand"><span class="mark">▱</span><span>取件助手<small>WEB PARCEL CONSOLE</small></span></div><p class="nav-label">工作空间</p><button class="nav active" id="nav-parcels" data-page="parcels">📦　我的包裹</button><button class="nav" id="nav-accounts" data-page="accounts">▣　账号管理</button><button class="nav" id="nav-settings" data-page="settings">⚙　服务设置</button><div class="side-footer"><span class="avatar">管</span><div>管理员<p class="hint">Web 工作台</p></div><button id="logout" class="textbtn" hidden>退出</button></div></aside>
+<div id="workspace" hidden><div class="shell"><aside class="sidebar"><div class="brand"><span class="mark">▱</span><span>取件助手<small>WEB PARCEL CONSOLE</small></span></div><p class="nav-label">工作空间</p><button class="nav active" id="nav-parcels" data-page="parcels">📦　我的包裹</button><button class="nav" id="nav-accounts" data-page="accounts">▣　账号管理</button><button class="nav" id="nav-settings" data-page="settings">⚙　服务设置</button><div class="side-footer"><span class="avatar" id="side-avatar">管</span><div><span id="side-role-name">管理员</span><p class="hint" id="side-role-desc">Web 工作台</p></div><button id="side-login" class="textbtn" hidden>登录</button><button id="logout" class="textbtn" hidden>退出</button></div></aside>
 <main class="main"><header class="topbar"><span>工作空间　/　<b id="breadcrumb">我的包裹</b></span><span>取件助手 __SERVER_VERSION__</span></header><div class="content"><p id="fixture-notice" class="fixture" hidden>本机联调 · 全部为模拟包裹，未连接真实平台</p>
 <div id="page-parcels">
   <div class="heading">
@@ -44,15 +45,15 @@
   <p id="parcels-summary" class="parcel-status-bar"></p>
   <div id="parcels-list"></div>
 </div>
-<div id="page-accounts" hidden><div class="heading"><div><p class="eyebrow">ACCOUNT WORKSPACE</p><h1>账号管理</h1><p class="subtitle">按角色分组管理你的多个淘宝、拼多多、京东账号，支持手动粘贴 Cookie 或 Chrome 插件同步。</p></div><button id="new-family">＋ 新增角色</button></div>
+<div id="page-accounts" hidden><div class="heading"><div><p class="eyebrow">ACCOUNT WORKSPACE</p><h1>账号管理</h1><p class="subtitle">按角色分组管理你的多个淘宝、拼多多、京东账号，支持网页直接扫码/手机号验证登录。</p></div><div class="actions"><button id="browser-login-add" type="button">🌐 网页登录添加账号</button><button id="new-family" class="secondary">＋ 新增角色</button></div></div>
 <div class="metrics"><div class="metric"><span>角色分组</span><p id="metric-families">0</p></div><div class="metric"><span>平台账号</span><p id="metric-accounts">0</p></div><div class="metric"><span>最近采集成功</span><p id="metric-connected">0</p></div><div class="metric warn"><span>需要处理</span><p id="metric-attention">0</p></div></div>
-<div class="workbench"><aside class="people"><div class="people-head">角色分组</div><label class="search"><input id="family-search" placeholder="搜索角色" aria-label="搜索角色"></label><div id="families"></div></aside><section class="accounts-panel"><div class="panel-head"><div class="panel-title"><span class="avatar" id="family-avatar">人</span><div><h2 id="family-title">待归属</h2><p id="family-description" class="hint"></p></div></div><div class="actions"><button id="new-account" class="secondary">＋ 添加平台</button><button id="family-cookie-sync" class="secondary" disabled>插件同步授权</button><button id="rename-family" class="textbtn" aria-label="重命名角色">⋯</button></div></div><div class="filter-tabs"><button id="filter-all" class="active textbtn">全部账号</button><button id="filter-attention" class="textbtn">需要处理</button><button id="refresh" class="textbtn">刷新状态</button></div><div class="account-head"><span>平台账号</span><span>登录与采集状态</span><span>最近成功采集</span><span>操作</span></div><div id="accounts"></div><p class="account-note hint">账号 Cookie 经 AES 加密保存在本机数据卷中，不会明文回显或外传。</p></section></div></div>
+<div class="workbench"><aside class="people"><div class="people-head">角色分组</div><label class="search"><input id="family-search" placeholder="搜索角色" aria-label="搜索角色"></label><div id="families"></div></aside><section class="accounts-panel"><div class="panel-head"><div class="panel-title"><span class="avatar" id="family-avatar">人</span><div><h2 id="family-title">待归属</h2><p id="family-description" class="hint"></p></div></div><div class="actions"><button id="new-account" class="secondary">＋ 手动贴 Cookie</button><button id="family-cookie-sync" class="secondary" disabled>插件同步授权</button><button id="rename-family" class="textbtn" aria-label="重命名角色">⋯</button></div></div><div class="filter-tabs"><button id="filter-all" class="active textbtn">全部账号</button><button id="filter-attention" class="textbtn">需要处理</button><button id="refresh" class="textbtn">刷新状态</button></div><div class="account-head"><span>平台账号</span><span>登录与采集状态</span><span>最近成功采集</span><span>操作</span></div><div id="accounts"></div><p class="account-note hint">账号 Cookie 经 AES 加密保存在本机数据卷中，不会明文回显或外传。</p></section></div></div>
 <div id="page-settings" hidden><div class="heading"><div><p class="eyebrow">SERVICE SETTINGS</p><h1 id="settings-page-title">服务设置</h1></div></div>
       <nav class="settings-tabs admin-settings-tabs" aria-label="服务设置"><button id="basic-settings-tab" class="active" type="button">基础设置</button><button id="station-settings-tab" type="button">站点管理</button><button id="logistics-settings-tab" type="button">物流识别规则</button><button id="pickup-completion-settings-tab" type="button">取件自动监测</button></nav>
-      <div id="settings-basic-view"><section><h2>服务设置</h2><p id="configuration-hint" class="hint"></p><p>当前服务地址：<span id="configured-base-url"></span></p>
+      <div id="settings-basic-view"><section><h2>服务设置</h2><p id="configuration-hint" class="hint"></p><p>当前服务地址：<span id="configured-base-url"></span></p><p>认证模式：<span id="configured-auth-mode"></span></p>
         <div id="managed-settings" hidden>
-          <form id="settings-form"><label>HTTPS 服务地址（用于 Chrome 插件同步）<input id="settings-base-url" type="url" autocomplete="url" placeholder="https://pickcode.example.com" aria-describedby="settings-url-hint"></label><p id="settings-url-hint" class="hint">仅填写域名与可选端口。纯内网网页查快递可留空；如需在 Chrome 插件中生成配对码，请填写可访问的 HTTPS 地址。</p><button>保存地址</button></form>
-          <form id="password-form"><h3>修改管理员密码</h3><label>当前密码<input id="current-password" type="password" autocomplete="current-password" required></label><div class="row"><label>新密码<input id="new-password" type="password" autocomplete="new-password" required minlength="12" maxlength="128" aria-describedby="change-password-hint"></label><label>确认新密码<input id="confirm-password" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></label></div><p id="change-password-hint" class="hint">新密码为 12–128 个字符。修改后其他管理页面需重新登录。</p><button>修改密码</button></form>
+          <form id="settings-form"><label>HTTPS 服务地址（用于 Chrome 插件同步）<input id="settings-base-url" type="url" autocomplete="url" placeholder="https://pickcode.example.com" aria-describedby="settings-url-hint"></label><p id="settings-url-hint" class="hint">仅填写域名与可选端口。纯内网网页查快递及网页登录均无需填写。</p><button>保存地址</button></form>
+          <form id="password-form"><h3>修改管理员密码</h3><label>当前密码<input id="current-password" type="password" autocomplete="current-password" required></label><div class="row"><label>新密码<input id="new-password" type="password" autocomplete="new-password" required minlength="12" maxlength="128" aria-describedby="change-password-hint"></label><label>确认新密码<input id="confirm-password" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></label></div><p id="change-password-hint" class="hint">新密码为 12–128 个字符。修改后其他浏览器的登录会话会立即失效。</p><button>修改密码</button></form>
         </div>
         <details id="diagnostic-panel" class="ai-settings" open><summary>只读诊断 API</summary><div class="settings-body">
           <p id="diagnostic-help" class="hint">凭据可读取所有账号的诊断数据，仅限只读；不自动过期，撤销后立即失效。创建和撤销需管理员登录，脚本调用独立于网页登录，不支持匿名访问。</p>
@@ -163,16 +164,49 @@
 </div>
 </div></main></div></div>
 <dialog id="parcel-detail-dialog" class="drawer"><div class="dialog-head"><h2 id="parcel-detail-title">包裹详情</h2><button type="button" class="close secondary" data-close="parcel-detail-dialog" aria-label="关闭">×</button></div><div class="dialog-body"><dl id="parcel-detail-meta" class="parcel-detail-meta"></dl><div class="actions parcel-detail-actions"><button id="parcel-detail-refresh" type="button" class="secondary">定向刷新此单物流</button></div><div id="parcel-detail-timeline"></div></div></dialog>
+<dialog id="browser-login-dialog"><div class="dialog-head"><h2 id="bl-dialog-title">网页登录添加平台账号</h2><button type="button" class="close secondary" data-close="browser-login-dialog" aria-label="关闭">×</button></div><div class="dialog-body">
+  <form id="bl-start-form">
+    <div id="bl-step-setup">
+      <input type="hidden" id="bl-account-id">
+      <p class="hint">服务端将启动一个完全隔离的临时浏览器打开对应电商官方登录页，你可以直接输手机号收验证码、拖滑块或扫码；登录成功后自动提取加密保存 Cookie 并立即释放内存。</p>
+      <div class="bl-setup-grid">
+        <label>平台<select id="bl-platform"><option value="pdd">拼多多（手机号验证码）</option><option value="taobao">淘宝（扫码 / 验证码 / 账密）</option><option value="jd">京东（扫码 / 验证码 / 账密）</option></select></label>
+        <label>归属角色<select id="bl-family"></select></label>
+      </div>
+      <label>账号备注名称<input id="bl-label" maxlength="80" placeholder="例如：拼多多买菜小号 / 淘宝大号"></label>
+      <div class="actions"><button type="submit">打开官方登录页</button></div>
+    </div>
+  </form>
+  <div id="bl-step-stage" hidden>
+    <div class="bl-stage-wrap">
+      <div id="bl-shortcuts" class="bl-shortcuts"></div>
+      <div id="bl-viewport" class="bl-viewport"><div id="bl-loading" class="bl-loading">正在打开官方登录页…</div><img id="bl-screen" alt="远程平台登录画面" hidden></div>
+      <p id="bl-url" class="bl-url"></p>
+      <form id="bl-type-form" class="bl-input-bar">
+        <input id="bl-type-input" type="text" autocomplete="off" placeholder="先点画面输入框，再在此输入手机号或验证码后点发送">
+        <button type="submit">发送文字</button>
+        <button id="bl-key-backspace" type="button" class="secondary">退格</button>
+        <button id="bl-key-enter" type="button" class="secondary">回车</button>
+      </form>
+      <p id="bl-tips" class="bl-tips"></p>
+      <p id="bl-status" class="account-error" role="status"></p>
+      <div class="bl-footer">
+        <button id="bl-cancel" type="button" class="secondary">取消</button>
+        <button id="bl-capture" type="button">我已登录，立即保存</button>
+      </div>
+    </div>
+  </div>
+</div></dialog>
 <dialog id="account-dialog" class="drawer"><div class="dialog-head"><h2 id="account-dialog-title"><span id="account-heading">添加平台账号</span></h2><button type="button" class="close secondary" data-close="account-dialog" aria-label="关闭">×</button></div><div class="dialog-body">        <form id="account-form">
           <input id="account-id" type="hidden">
           <label>所属角色<select id="account-family"></select></label><div class="row"><label>平台<select id="platform"><option value="taobao">淘宝</option><option value="pdd">拼多多</option><option value="jd">京东</option><option disabled>抖音商城 · 待接入</option></select></label><label>账号名称<input id="label" required maxlength="80" placeholder="例如：淘宝大号 / 拼多多买菜号"></label></div>
-          <label>平台 Cookie<textarea id="cookie" rows="3" maxlength="16384" autocomplete="off" spellcheck="false" placeholder="粘贴浏览器 Cookie；仅加密保存在本地后台"></textarea></label>
+          <label>平台 Cookie<textarea id="cookie" rows="3" maxlength="16384" autocomplete="off" spellcheck="false" placeholder="可手动粘贴 Cookie，或直接使用网页登录更新"></textarea></label>
           <div class="row"><label>采集间隔<select id="interval"><option value="15">15 分钟</option><option value="30">30 分钟</option><option value="60">60 分钟</option></select></label><label class="checkbox"><input id="enabled" type="checkbox" checked>启用自动同步</label></div>
           <p class="hint">三个平台自动错开约 5 分钟采集。更新已有账号时，留空保留原 Cookie。保存不会立刻访问平台，可点击账号的“立即采集”。</p>
-          <div class="actions"><button>保存账号</button><button id="account-collect" type="button" class="secondary" hidden>立即采集</button><button id="cancel-edit" type="button" class="secondary">取消编辑</button></div>
+          <div class="actions"><button>保存账号</button><button id="account-browser-relogin" type="button" class="secondary" hidden>🌐 网页重新登录</button><button id="account-collect" type="button" class="secondary" hidden>立即采集</button><button id="cancel-edit" type="button" class="secondary">取消编辑</button></div>
         </form>
         <section id="cookie-sync-panel" hidden aria-labelledby="cookie-sync-title">
-          <h3 id="cookie-sync-title">浏览器 Cookie 同步</h3>
+          <h3 id="cookie-sync-title">浏览器 Cookie 同步（可选）</h3>
           <p id="cookie-sync-hint" class="hint">保存账号后可生成一次性配对信息，供 Chrome 插件同步 Cookie。后台不会显示原始 Cookie 或令牌。</p>
           <div id="cookie-sync-target" class="hint"></div>
           <div class="actions"><button id="cookie-sync-generate" type="button">生成一次性配对</button><button id="cookie-sync-copy" type="button" class="secondary" hidden>复制插件配对信息</button></div>

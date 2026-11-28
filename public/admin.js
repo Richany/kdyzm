@@ -2,6 +2,11 @@ import { createServerClock, syncStatus } from './sync-status.js';
 
 const $ = id => document.getElementById(id);
 let token = '';
+let adminSignedIn = false;
+let authMode = 'full';
+let needsSetup = false;
+let adminUsername = 'admin';
+let pendingPage = 'parcels';
 let accounts = [];
 let families = [];
 let selectedFamily = '';
@@ -19,6 +24,7 @@ let pollTimer = null;
 let countdownTimer = null;
 let pollingError = '';
 let parcelsWeb;
+let browserLoginUi;
 let logisticsAdmin;
 let pickupCompletionAdmin;
 let cookieSyncGeneration = 0;
@@ -50,6 +56,7 @@ const platformMeta = {
 };
 const platformOf = platform => platformMeta[platform] || { label: platform || '未知平台', mark: '?', className: '' };
 const statusNames = { configured: '待首次采集', syncing: '同步中', ok: '最近采集成功', expired: 'Cookie 已失效', error: '同步失败' };
+const authModeNames = { none: '纯内网免登录 (none)', readonly: '看包裹免登 / 改配置需登录 (readonly)', full: '全站登录 (full)' };
 const date = value => value ? new Date(value).toLocaleString('zh-CN') : '尚无';
 let noticeTimer = null;
 function notice(message, error = false) {
@@ -66,6 +73,17 @@ function node(tag, content, className) { const el = document.createElement(tag);
 function action(label, handler, className = 'secondary') {
   const el = node('button', label, className); el.type = 'button';
   el.addEventListener('click', () => run(handler, el)); return el;
+}
+function hasAdminSession() { return authMode === 'none' || adminSignedIn || Boolean(token); }
+function updateSideAuthUi() {
+  const signed = hasAdminSession();
+  const isNone = authMode === 'none';
+  if ($('side-avatar')) $('side-avatar').textContent = signed ? (adminUsername.slice(0, 1).toUpperCase() || '管') : '访';
+  if ($('side-role-name')) $('side-role-name').textContent = isNone ? '内网免登' : signed ? adminUsername : '访客查看';
+  if ($('side-role-desc')) $('side-role-desc').textContent = isNone ? 'Web 工作台' : signed ? '30天免重登' : '仅查看包裹';
+  if ($('side-login')) $('side-login').hidden = signed;
+  if ($('logout')) $('logout').hidden = !signed || isNone;
+  if ($('configured-auth-mode')) $('configured-auth-mode').textContent = authModeNames[authMode] || authMode;
 }
 async function run(fn, owner) {
   if (owner && busy.has(owner)) return;
@@ -88,18 +106,19 @@ async function run(fn, owner) {
 }
 async function api(path, options = {}, authenticated = true) {
   const requestToken = authenticated ? token : '';
+  const wasSignedIn = adminSignedIn;
   let response;
   try {
-    response = await fetch(path, { ...options, redirect: 'error', cache: 'no-store',
+    response = await fetch(path, { ...options, redirect: 'error', cache: 'no-store', credentials: 'same-origin',
       headers: { ...(requestToken ? { 'x-admin-token': requestToken } : {}), ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...options.headers } });
   } catch { throw new Error('无法连接服务，请检查网络后重试。'); }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    if (response.status === 401 && data.error?.code === 'ADMIN_UNAUTHORIZED' && requestToken && token === requestToken) clearSession();
+    if (response.status === 401 && data.error?.code === 'ADMIN_UNAUTHORIZED' && authenticated && ((requestToken && token === requestToken) || wasSignedIn)) clearSession();
     const error = new Error(data.error?.message || '请求未完成，请稍后重试。');
     error.status = response.status; throw error;
   }
-  if (authenticated && requestToken !== token) throw new Error('登录状态已变化，请重新操作。');
+  if (authenticated && requestToken !== token && wasSignedIn !== adminSignedIn) throw new Error('登录状态已变化，请重新操作。');
   return data;
 }
 function clearDiagnosticToken() {
@@ -128,7 +147,7 @@ function renderDiagnosticCredentials() {
   }
 }
 async function loadDiagnosticCredentials() {
-  if (!token) return;
+  if (!hasAdminSession()) return;
   const generation = ++diagnosticGeneration;
   $('diagnostic-status').textContent = '正在读取诊断凭据…';
   try {
@@ -136,7 +155,7 @@ async function loadDiagnosticCredentials() {
     if (generation !== diagnosticGeneration) return;
     diagnosticCredentials = result.credentials; renderDiagnosticCredentials(); $('diagnostic-status').textContent = '';
   } catch (error) {
-    if (token && generation === diagnosticGeneration) $('diagnostic-status').textContent = error.message;
+    if (hasAdminSession() && generation === diagnosticGeneration) $('diagnostic-status').textContent = error.message;
     throw error;
   }
 }
@@ -147,7 +166,7 @@ function clearCookieSync() {
   $('cookie-sync-target').textContent = ''; $('cookie-sync-connections').replaceChildren();
 }
 function cookieSyncIsCurrent(generation, accountId) {
-  return token && generation === cookieSyncGeneration && accountId === cookieSyncAccountId && $('account-id').value === accountId && $('account-dialog').open;
+  return hasAdminSession() && generation === cookieSyncGeneration && accountId === cookieSyncAccountId && $('account-id').value === accountId && $('account-dialog').open;
 }
 function renderCookieConnections(connections = []) {
   const container = $('cookie-sync-connections'); container.replaceChildren();
@@ -203,7 +222,7 @@ function clearFamilyCookieSync() {
   $('family-cookie-sync-summary').textContent = ''; $('family-cookie-sync-accounts').replaceChildren(); $('family-cookie-sync-connections').replaceChildren();
 }
 function familyCookieSyncIsCurrent(generation, familyId) {
-  return token && generation === familyCookieSyncGeneration && familyId === familyCookieSyncId && selectedFamily === familyId && $('family-cookie-sync-dialog').open;
+  return hasAdminSession() && generation === familyCookieSyncGeneration && familyId === familyCookieSyncId && selectedFamily === familyId && $('family-cookie-sync-dialog').open;
 }
 function renderFamilyCookieConnections(connections = []) {
   const container = $('family-cookie-sync-connections'); container.replaceChildren();
@@ -248,7 +267,7 @@ function clearCookieSyncRequest() {
   cookieSyncRequestState = 'approved';
 }
 function renderCookieSyncRequest() {
-  if (!cookieSyncRequest || !token || cookieSyncRequestState === 'approved') return;
+  if (!cookieSyncRequest || !hasAdminSession() || cookieSyncRequestState === 'approved') return;
   const dialog = $('cookie-sync-request-dialog'); cookieSyncRequestGeneration += 1;
   $('cookie-sync-request-summary').textContent = `浏览器：${cookieSyncRequest.name || '未命名浏览器'} · 有效至 ${date(cookieSyncRequest.expiresAt)}`;
   $('cookie-sync-request-platforms').replaceChildren(...(cookieSyncRequest.platforms || []).map(platform => node('p', platformOf(platform).label, 'hint')));
@@ -260,11 +279,11 @@ function renderCookieSyncRequest() {
   if (!dialog.open) dialog.showModal();
 }
 async function loadCookieSyncRequest() {
-  if (!token || !cookieSyncRequestCode || cookieSyncRequestState !== 'pending') return;
+  if (!hasAdminSession() || !cookieSyncRequestCode || cookieSyncRequestState !== 'pending') return;
   cookieSyncRequestState = 'loading'; const requestToken = token; const generation = ++cookieSyncRequestGeneration;
   try {
     const result = await api(`/v1/admin/cookie-sync/families/requests/${encodeURIComponent(cookieSyncRequestCode)}`);
-    if (!token || token !== requestToken || generation !== cookieSyncRequestGeneration || cookieSyncRequestState !== 'loading') return;
+    if (!hasAdminSession() || token !== requestToken || generation !== cookieSyncRequestGeneration || cookieSyncRequestState !== 'loading') return;
     cookieSyncRequest = result; cookieSyncRequestState = 'pending'; renderCookieSyncRequest();
   } catch (error) {
     if (token === requestToken && generation === cookieSyncRequestGeneration) { cookieSyncRequestState = 'approved'; notice(error.message, true); }
@@ -276,44 +295,94 @@ async function approveCookieSyncRequest() {
   cookieSyncRequestState = 'approving'; $('cookie-sync-request-approve').disabled = true;
   try {
     await api(`/v1/admin/cookie-sync/families/requests/${encodeURIComponent(code)}/approve`, { method: 'POST', body: JSON.stringify({ familyId }) });
-    if (!token || token !== requestToken || generation !== cookieSyncRequestGeneration || !$('cookie-sync-request-dialog').open) return;
+    if (!hasAdminSession() || token !== requestToken || generation !== cookieSyncRequestGeneration || !$('cookie-sync-request-dialog').open) return;
     clearCookieSyncRequest(); $('cookie-sync-request-status').textContent = '已授权。请返回插件继续选择要同步的平台账号。'; $('cookie-sync-request-create-button').hidden = true;
   } finally { if (cookieSyncRequestState === 'approving') cookieSyncRequestState = 'pending'; }
 }
-function showLogin() {
+function showLogin(canReturn = authMode === 'readonly') {
   $('auth-shell').hidden = false;
+  $('workspace').hidden = true;
   $('loading-panel').hidden = true; $('setup-panel').hidden = true; $('login-panel').hidden = false;
-  $('login-label').textContent = configurationMode === 'environment' ? '原 ADMIN_TOKEN' : '管理员密码';
+  if ($('login-username')) $('login-username').value = adminUsername || 'admin';
+  if ($('login-back-parcels')) $('login-back-parcels').hidden = !canReturn;
+  $('login-label').textContent = configurationMode === 'environment' ? '管理员密钥 (ADMIN_TOKEN)' : '管理员密码';
   $('login-hint').textContent = configurationMode === 'environment'
-    ? '当前使用环境变量配置。请输入原 ADMIN_TOKEN；此模式不支持在页面修改地址或密码。登录凭证只在当前页面内存中保留。'
-    : '输入初始化时设置的密码。登录凭证只在当前页面内存中保留，刷新页面后需重新登录。';
+    ? '当前使用环境变量配置。请输入用户名与 ADMIN_TOKEN；登录后 30 天内免重登，支持浏览器与 iOS 钥匙链自动保存。'
+    : '输入初始化时设置的用户名和密码。登录后 30 天内免重登，刷新页面或重启容器不掉线，支持 iOS 钥匙链自动保存。';
 }
-function clearSession() {
+function showSetup(canReturn = authMode === 'readonly') {
+  $('auth-shell').hidden = false;
+  $('workspace').hidden = true;
+  $('loading-panel').hidden = true; $('login-panel').hidden = true; $('setup-panel').hidden = false;
+  if ($('setup-back-parcels')) $('setup-back-parcels').hidden = !canReturn;
+}
+function enterWorkspace(page = 'parcels') {
+  $('auth-shell').hidden = true;
+  $('login-panel').hidden = true;
+  $('setup-panel').hidden = true;
+  $('workspace').hidden = false;
+  updateSideAuthUi();
+  showPage(page);
+}
+function clearSession(returnToParcels = false) {
   diagnosticGeneration += 1; diagnosticCredentials = []; clearDiagnosticToken();
   $('diagnostic-credentials').replaceChildren(); $('diagnostic-status').textContent = '尚未读取诊断凭据。';
   clearCookieSync();
   clearFamilyCookieSync();
-  parcelsWeb?.reset();
+  browserLoginUi?.close();
   logisticsAdmin?.reset();
   pickupCompletionAdmin?.reset();
   stopPolling(); syncSubmitting.clear(); syncRows.clear(); pollingError = '';
-  token = ''; accounts = []; families = []; selectedFamily = ''; baseUrl = ''; settingsDirty = false;
-  for (const id of ['account-dialog', 'family-dialog', 'parcel-detail-dialog']) if ($(id)?.open) $(id).close();
+  token = ''; adminSignedIn = false; accounts = []; families = []; selectedFamily = ''; baseUrl = ''; settingsDirty = false;
+  for (const id of ['account-dialog', 'family-dialog', 'parcel-detail-dialog', 'browser-login-dialog']) if ($(id)?.open) $(id).close();
   for (const form of document.forms) form.reset();
+  if ($('login-username')) $('login-username').value = adminUsername || 'admin';
+  if ($('setup-username')) $('setup-username').value = adminUsername || 'admin';
   $('setup-confirm').setCustomValidity(''); $('confirm-password').setCustomValidity('');
   resetForm();
   $('accounts').replaceChildren();
-  $('workspace').hidden = true; $('logout').hidden = true; showLogin();
+  updateSideAuthUi();
+  if (returnToParcels && authMode === 'readonly') {
+    enterWorkspace('parcels');
+  } else {
+    parcelsWeb?.reset();
+    $('workspace').hidden = true; $('logout').hidden = true;
+    if (needsSetup) showSetup();
+    else showLogin();
+  }
 }
 async function checkSetup() {
   $('setup-panel').hidden = true; $('login-panel').hidden = true;
   $('loading-panel').hidden = false; $('loading-panel').setAttribute('aria-busy', 'true');
   $('loading-message').textContent = '正在读取初始化状态…'; $('retry-setup').hidden = true;
   try {
-    const status = await api('/v1/setup', {}, false);
-    configurationMode = status.mode;
-    if (status.initialized) showLogin();
-    else { $('loading-panel').hidden = true; $('login-panel').hidden = true; $('setup-panel').hidden = false; }
+    let session = null;
+    try {
+      session = await api('/v1/web/session', {}, false);
+    } catch {
+      const legacy = await api('/v1/setup', {}, false);
+      session = { initialized: legacy.initialized, needsSetup: !legacy.initialized, mode: legacy.mode, authMode: 'full', authenticated: false, canViewParcels: false, username: 'admin' };
+    }
+    configurationMode = session.mode;
+    authMode = session.authMode || 'full';
+    needsSetup = Boolean(session.needsSetup);
+    adminUsername = session.username || 'admin';
+    adminSignedIn = Boolean(session.authenticated);
+    if ($('login-username')) $('login-username').value = adminUsername;
+    if ($('setup-username')) $('setup-username').value = adminUsername;
+    updateSideAuthUi();
+
+    if (adminSignedIn) {
+      await refresh();
+      enterWorkspace('parcels');
+      await loadCookieSyncRequest();
+    } else if (session.canViewParcels) {
+      enterWorkspace('parcels');
+    } else if (session.initialized) {
+      showLogin(false);
+    } else {
+      showSetup(false);
+    }
     notice('');
   } catch (error) {
     $('loading-message').textContent = '暂时无法读取服务状态，请检查连接后重试。'; $('retry-setup').hidden = false;
@@ -335,9 +404,10 @@ function renderSettings(status) {
   baseUrl = status.baseUrl || '';
   if (status.fixture !== undefined) $('fixture-notice').hidden = !status.fixture;
   $('configured-base-url').textContent = baseUrl || '尚未设置（纯内网 Web 查看无需填写）';
+  if ($('configured-auth-mode')) $('configured-auth-mode').textContent = authModeNames[authMode] || authMode;
   $('configuration-hint').textContent = configurationMode === 'environment'
     ? '服务地址和管理员密钥由环境变量管理，如需修改请更新部署环境变量并重启服务。只读诊断 API 凭据可在下方管理。'
-    : '地址和管理员密码可在此修改。未设置服务地址时，仍可完整使用网页查看包裹与管理账号。';
+    : '地址和管理员密码可在此修改。未设置服务地址时，仍可完整使用网页查看包裹与网页登录添加账号。';
   $('managed-settings').hidden = configurationMode !== 'managed';
   if (!settingsDirty) {
     $('settings-base-url').value = baseUrl;
@@ -347,12 +417,12 @@ function stopPolling() {
   clearTimeout(pollTimer); clearInterval(countdownTimer); pollTimer = null; countdownTimer = null;
 }
 function reportPollingError(error, requestToken) {
-  if (token !== requestToken) return;
+  if (token !== requestToken && !adminSignedIn) return;
   pollingError = `采集状态暂时无法更新：${error.message}`; notice(pollingError, true);
 }
 function schedulePolling() {
   stopPolling();
-  if (!token || document.hidden) return;
+  if (!hasAdminSession() || document.hidden) return;
   const requestToken = token;
   const pending = accounts.some(account => syncStatus(account, serverClock.now()).pending);
   pollTimer = setTimeout(() => {
@@ -362,20 +432,20 @@ function schedulePolling() {
   if (accounts.some(account => account.syncJob?.retryAt > serverClock.now())) countdownTimer = setInterval(renderSyncStates, 1000);
 }
 async function refresh(full = true) {
-  if (!token) return;
+  if (!hasAdminSession()) return;
   const requestToken = token;
   if (refreshRequest) {
     const active = refreshRequest;
     if (active.token === requestToken && (!full || active.full)) return active.promise;
     await active.promise.catch(() => {});
-    if (token !== requestToken) return;
+    if (!hasAdminSession() || token !== requestToken) return;
     return refresh(full);
   }
   const hadPending = accounts.some(account => syncStatus(account, serverClock.now()).pending);
   const request = { token: requestToken, full };
   request.promise = (async () => {
     const [a, status, f] = await Promise.all([api('/v1/admin/accounts'), ...(full ? [api('/v1/admin/status'), api('/v1/admin/families')] : [])]);
-    if (!token || token !== requestToken) return;
+    if (!hasAdminSession() || token !== requestToken) return;
     accounts = a.accounts; serverClock.update(a.serverTime);
     if (full) {
       families = f.families;
@@ -437,7 +507,7 @@ function renderAccounts() {
   syncRows.clear();
   $('accounts').replaceChildren();
   const visible = accounts.filter(a => (a.familyId || '') === selectedFamily && (!attentionOnly || needsAttention(a)));
-  if (!visible.length) $('accounts').append(node('p', attentionOnly ? '当前没有需要处理的账号。' : '暂无平台账号，添加后即可在此管理。', 'empty'));
+  if (!visible.length) $('accounts').append(node('p', attentionOnly ? '当前没有需要处理的账号。' : '暂无平台账号，可点击右上角「🌐 网页登录添加账号」直接登录绑定。', 'empty'));
   for (const account of visible) {
     const item = node('div', '', 'item account-row');
     const title = node('div', '', 'item-title');
@@ -462,9 +532,20 @@ function edit(account) {
   $('platform').disabled = true; $('cookie').value = ''; $('interval').value = account.intervalMinutes; $('enabled').checked = account.enabled;
   $('account-heading').textContent = '账号详情与设置';
   $('account-collect').hidden = false; $('account-collect').onclick = () => run(() => requestSync(account.id), $('account-collect'));
+  if ($('account-browser-relogin')) {
+    $('account-browser-relogin').hidden = false;
+    $('account-browser-relogin').onclick = () => {
+      $('account-dialog').close();
+      browserLoginUi?.open({ platform: account.platform, familyId: account.familyId || '', label: account.label, accountId: account.id });
+    };
+  }
   $('account-dialog').showModal(); openCookieSync(account);
 }
-function resetForm() { clearCookieSync(); $('account-form').reset(); $('account-id').value = ''; $('platform').disabled = false; $('account-heading').textContent = '添加平台账号'; }
+function resetForm() {
+  clearCookieSync(); $('account-form').reset(); $('account-id').value = ''; $('platform').disabled = false;
+  $('account-heading').textContent = '添加平台账号';
+  if ($('account-browser-relogin')) $('account-browser-relogin').hidden = true;
+}
 const familyName = id => families.find(f => f.id === id)?.name || '待归属';
 const needsAttention = account => ['expired', 'error'].includes(account.status) || !!account.error;
 function renderFamilies() {
@@ -502,13 +583,19 @@ function fillAccountFamilies(value) {
   $('account-family').value = value;
 }
 function showPage(page) {
+  if (page !== 'parcels' && !hasAdminSession()) {
+    pendingPage = page;
+    if (needsSetup) showSetup(true);
+    else showLogin(true);
+    return;
+  }
   currentPage = page;
   for (const id of ['parcels', 'accounts', 'settings']) {
     $(`page-${id}`).hidden = id !== page;
     $(`nav-${id}`).classList.toggle('active', id === page);
   }
   $('breadcrumb').textContent = { parcels: '我的包裹', accounts: '账号管理', settings: '服务设置' }[page];
-  if (page === 'parcels' && token && parcelsWeb) run(() => parcelsWeb.load(), $('parcels-reload'));
+  if (page === 'parcels' && parcelsWeb) run(() => parcelsWeb.load(), $('parcels-reload'));
   if (page === 'settings') run(loadDiagnosticCredentials, $('diagnostic-reload'));
 }
 for (const id of ['parcels', 'accounts', 'settings']) $(`nav-${id}`).addEventListener('click', () => showPage(id));
@@ -516,6 +603,7 @@ for (const id of ['account-dialog', 'family-dialog', 'family-cookie-sync-dialog'
   document.querySelector(`[data-close="${id}"]`)?.addEventListener('click', () => $(id).close());
   $(id).addEventListener('close', () => { if (id === 'account-dialog') { $('cookie').value = ''; clearCookieSync(); } if (id === 'family-cookie-sync-dialog') clearFamilyCookieSync(); });
 }
+$('browser-login-add')?.addEventListener('click', () => browserLoginUi?.open({ platform: 'pdd', familyId: selectedFamily }));
 $('new-account').addEventListener('click', () => {
   resetForm(); fillAccountFamilies(selectedFamily); $('account-collect').hidden = true; $('account-dialog').showModal();
 });
@@ -560,9 +648,11 @@ submit('family-form', async () => {
 });
 submit('setup-form', async () => {
   const address = validateBaseUrl($('setup-base-url').value);
+  const username = ($('setup-username')?.value || 'admin').trim();
   try {
-    await api('/v1/setup', { method: 'POST', body: JSON.stringify({ setupCode: $('setup-code').value.trim(), password: $('setup-password').value, baseUrl: address }) }, false);
-    $('setup-form').reset(); showLogin(); notice('初始化完成，请使用刚设置的管理员密码登录。'); $('admin-token').focus();
+    await api('/v1/setup', { method: 'POST', body: JSON.stringify({ setupCode: $('setup-code').value.trim(), username, password: $('setup-password').value, baseUrl: address }) }, false);
+    needsSetup = false; adminUsername = username;
+    $('setup-form').reset(); showLogin(); notice('初始化完成，请使用刚设置的用户名与密码登录。'); $('admin-token').focus();
   } catch (error) {
     if (error.status === 409) await checkSetup();
     throw error;
@@ -570,18 +660,28 @@ submit('setup-form', async () => {
 });
 submit('login-form', async () => {
   try {
-    const session = await api('/v1/admin/login', { method: 'POST', body: JSON.stringify({ password: $('admin-token').value }) }, false);
-    token = session.token; await refresh();
-    if (!token) return;
-    $('login-panel').hidden = true; $('workspace').hidden = false; $('logout').hidden = false; notice('');
-    showPage('parcels');
+    const username = ($('login-username')?.value || '').trim();
+    const payload = username ? { username, password: $('admin-token').value } : { password: $('admin-token').value };
+    const session = await api('/v1/admin/login', { method: 'POST', body: JSON.stringify(payload) }, false);
+    token = session.token; adminSignedIn = true;
+    await refresh();
+    if (!hasAdminSession()) return;
+    notice('');
+    enterWorkspace(pendingPage || 'parcels');
+    pendingPage = 'parcels';
     await loadCookieSyncRequest();
-    $('auth-shell').hidden = true;
-  } catch (error) { clearSession(); throw error; }
+  } catch (error) { clearSession(false); throw error; }
   finally { $('admin-token').value = ''; }
 });
 $('retry-setup').addEventListener('click', event => run(checkSetup, event.currentTarget));
-$('logout').addEventListener('click', () => { clearSession(); notice('已退出工作台。'); });
+$('side-login')?.addEventListener('click', () => { pendingPage = 'accounts'; if (needsSetup) showSetup(true); else showLogin(true); });
+$('login-back-parcels')?.addEventListener('click', () => { pendingPage = 'parcels'; enterWorkspace('parcels'); });
+$('setup-back-parcels')?.addEventListener('click', () => { pendingPage = 'parcels'; enterWorkspace('parcels'); });
+$('logout').addEventListener('click', () => {
+  api('/v1/admin/logout', { method: 'POST', body: '{}' }, false).catch(() => {});
+  clearSession(authMode === 'readonly');
+  notice('已退出管理员登录。');
+});
 $('diagnostic-reload').addEventListener('click', event => run(loadDiagnosticCredentials, event.currentTarget));
 $('diagnostic-token-hide').addEventListener('click', () => { clearDiagnosticToken(); $('diagnostic-name').focus(); });
 submit('diagnostic-token-form', async () => {
@@ -605,13 +705,13 @@ submit('settings-form', async () => {
 submit('password-form', async () => {
   try {
     const session = await api('/v1/admin/password', { method: 'POST', body: JSON.stringify({ currentPassword: $('current-password').value, password: $('new-password').value }) });
-    token = session.token; schedulePolling(); notice('管理员密码已修改，当前页面保持登录；其他管理页面需重新登录。');
+    token = session.token; adminSignedIn = true; schedulePolling(); notice('管理员密码已修改，当前浏览器已自动续期；其他浏览器需重新登录。');
   } finally { $('current-password').value = ''; $('new-password').value = ''; $('confirm-password').value = ''; $('confirm-password').setCustomValidity(''); }
 });
 $('refresh').addEventListener('click', event => run(async () => { notice(''); await refresh(); }, event.currentTarget));
 document.addEventListener('visibilitychange', () => {
   stopPolling();
-  if (!document.hidden && token) run(() => refresh(false));
+  if (!document.hidden && hasAdminSession()) run(() => refresh(false));
 });
 $('cancel-edit').addEventListener('click', () => { resetForm(); $('account-dialog').close(); });
 $('cookie-sync-generate').addEventListener('click', event => run(generateCookiePairing, event.currentTarget));
@@ -633,7 +733,9 @@ submit('account-form', async () => {
 run(checkSetup, $('retry-setup'));
 if (typeof window !== 'undefined') import('./parcels-web.js').then(async ({ initParcelsWeb }) => {
   parcelsWeb = initParcelsWeb({ api, notice, run, goToAccounts: () => showPage('accounts'), onSyncTriggered: () => refreshAfterChange(false) });
-  if (token) parcelsWeb.load().catch(() => {});
+  if (!$('workspace').hidden && currentPage === 'parcels') parcelsWeb.load().catch(() => {});
+  const { initBrowserLogin } = await import('./browser-login.js');
+  browserLoginUi = initBrowserLogin({ api, notice, run, getFamilies: () => families, onSaved: () => refreshAfterChange() });
   const { initStationAdmin } = await import('./station-admin.js');
   initStationAdmin({ api, notice });
   const { initLogisticsAdmin } = await import('./logistics-admin.js');

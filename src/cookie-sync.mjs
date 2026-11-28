@@ -44,7 +44,7 @@ export function cookieIdentity(platform, cookie, requireLogin = true) {
   return values[0];
 }
 
-export function createCookieSyncHandler({ store, jobs, configuration, now, rate, fixture, bodyOf, send, admin }) {
+export function createCookieSyncHandler({ store, jobs, configuration, now, rate, fixture, bodyOf, send, admin, recheckAdmin = admin }) {
   const db = store.db;
   let closed = false;
   db.exec(`CREATE TABLE IF NOT EXISTS cookie_sync_pairing (
@@ -294,7 +294,7 @@ export function createCookieSyncHandler({ store, jobs, configuration, now, rate,
           status: row.family_id ? 'approved' : 'pending' }); return true;
       }
       if (requestTarget?.[2] && req.method === 'POST') {
-        const body = await bodyOf(req); configuration.authenticate(req.headers['x-admin-token']); onlyKeys(body, ['familyId']);
+        const body = await bodyOf(req); recheckAdmin(req); onlyKeys(body, ['familyId']);
         const family = store.family(text(body.familyId, '角色ID', 128)), row = familyRequest(requestTarget[1]);
         if (!family) fail(404, 'NOT_FOUND', '角色不存在');
         if (row.family_id) fail(409, 'COOKIE_REQUEST_APPROVED', '此申请已授权，请勿重复操作');
@@ -302,7 +302,7 @@ export function createCookieSyncHandler({ store, jobs, configuration, now, rate,
         send(res, 200, { approved: true }); return true;
       }
       if (path === '/v1/admin/cookie-sync/families/pairing' && req.method === 'POST') {
-        const body = await bodyOf(req); configuration.authenticate(req.headers['x-admin-token']); onlyKeys(body, ['familyId']);
+        const body = await bodyOf(req); recheckAdmin(req); onlyKeys(body, ['familyId']);
         const family = store.family(text(body.familyId, '角色ID', 128));
         if (!family) fail(404, 'NOT_FOUND', '角色不存在');
         if (!configuration.baseUrl) fail(409, 'BASE_URL_REQUIRED', '请先配置服务地址');
@@ -323,7 +323,7 @@ export function createCookieSyncHandler({ store, jobs, configuration, now, rate,
       const familyTarget = path.match(/^\/v1\/admin\/cookie-sync\/families\/connections\/([^/]+)$/);
       if (familyTarget && req.method === 'DELETE') { send(res, 200, revokeFamily(familyTarget[1])); return true; }
       if (path === '/v1/admin/cookie-sync/pairing' && req.method === 'POST') {
-        const body = await bodyOf(req); configuration.authenticate(req.headers['x-admin-token']); onlyKeys(body, ['accountId']);
+        const body = await bodyOf(req); recheckAdmin(req); onlyKeys(body, ['accountId']);
         const account = store.account(text(body.accountId, '账号ID', 128));
         if (!account) fail(404, 'NOT_FOUND', '账号不存在');
         if (!configuration.baseUrl) fail(409, 'BASE_URL_REQUIRED', '请先配置服务地址');

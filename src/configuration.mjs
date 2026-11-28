@@ -6,11 +6,20 @@ import { equal, fail, hash, publicUrl, readKey, secret } from './security.mjs';
 
 const derive = promisify(scrypt);
 const SESSION_DURATION = 8 * 60 * 60000;
+export const COOKIE_SESSION_DURATION = 30 * 86400_000;
+export const SESSION_COOKIE_NAME = 'kdyzm_session';
 const SCRYPT = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 
 function passwordInput(value) {
   if (typeof value !== 'string' || value.length < 12 || value.length > 128) fail(400, 'INVALID_PASSWORD', '管理员密码须为12到128个字符');
   return value;
+}
+function usernameInput(value) {
+  if (value === undefined || value === '') return 'admin';
+  if (typeof value !== 'string') fail(400, 'INVALID_USERNAME', '用户名格式不正确');
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 64 || /[\x00-\x1f\x7f]/.test(trimmed)) fail(400, 'INVALID_USERNAME', '用户名须为1到64个字符');
+  return trimmed;
 }
 function managedUrl(value) {
   if (value === '') return '';
@@ -44,6 +53,18 @@ function saveConfiguration(filename, value) {
     if (existsSync(temporary)) unlinkSync(temporary);
   }
 }
+function parseCookieHeader(header = '') {
+  const map = new Map();
+  if (typeof header !== 'string' || !header) return map;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const name = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (name && !map.has(name)) map.set(name, val);
+  }
+  return map;
+}
 
 export class AdminConfiguration {
   constructor({ filename, encryptionKey, adminToken, baseUrl, lanBaseUrl, now, log }) {
@@ -57,7 +78,7 @@ export class AdminConfiguration {
       this.key = readKey(encryptionKey);
       this.mode = 'environment';
       this.adminToken = adminToken;
-      this.state = { baseUrl: publicUrl(baseUrl || 'http://127.0.0.1:8787'), lanBaseUrl: managedUrl(lanBaseUrl || ''),
+      this.state = { username: 'admin', baseUrl: publicUrl(baseUrl || 'http://127.0.0.1:8787'), lanBaseUrl: managedUrl(lanBaseUrl || ''),
         serviceId: createHmac('sha256', this.key).update('pickcode-service-identity-v1').digest('hex').slice(0, 32) };
       return;
     }
@@ -72,6 +93,7 @@ export class AdminConfiguration {
         this.key = readKey(state.encryptionKey);
         if (state.lanBaseUrl !== undefined && (typeof state.lanBaseUrl !== 'string' || managedUrl(state.lanBaseUrl) !== state.lanBaseUrl)) throw new Error();
         if (state.serviceId !== undefined && (typeof state.serviceId !== 'string' || !/^[a-f0-9]{32}$/.test(state.serviceId))) throw new Error();
+        if (state.username !== undefined && (typeof state.username !== 'string' || !state.username.trim() || state.username.length > 64)) throw new Error();
         if (state.lanBaseUrl === undefined || state.serviceId === undefined) {
           this.state = { ...state, lanBaseUrl: state.lanBaseUrl ?? '', serviceId: state.serviceId ?? randomBytes(16).toString('hex') };
           saveConfiguration(this.filename, this.state);
@@ -81,7 +103,7 @@ export class AdminConfiguration {
     } else {
       if (filename !== ':memory:' && [filename, `${filename}-wal`, `${filename}-shm`].some(existsSync)) throw new Error('Database exists without its encryption configuration; restore service-config.json or supply the original legacy environment variables');
       if (this.filename) mkdirSync(dirname(this.filename), { recursive: true, mode: 0o700 });
-      this.state = { version: 1, encryptionKey: randomBytes(32).toString('hex'), setupCode: secret(), password: null, baseUrl: '',
+      this.state = { version: 1, encryptionKey: randomBytes(32).toString('hex'), setupCode: secret(), username: 'admin', password: null, baseUrl: '',
         lanBaseUrl: '', serviceId: randomBytes(16).toString('hex') };
       this.key = readKey(this.state.encryptionKey);
       saveConfiguration(this.filename, this.state);
@@ -89,6 +111,7 @@ export class AdminConfiguration {
     if (!this.initialized) log(`KDYZM_SETUP_CODE=${this.state.setupCode}`);
   }
   get initialized() { return this.mode === 'environment' || this.state.password !== null; }
+  get username() { return this.state.username || 'admin'; }
   get baseUrl() { return this.state.baseUrl; }
   get lanBaseUrl() { return this.state.lanBaseUrl; }
   get serviceId() { return this.state.serviceId; }
@@ -96,17 +119,43 @@ export class AdminConfiguration {
   requireInitialized() { if (!this.initialized) fail(409, 'SETUP_REQUIRED', '请先完成服务初始化'); }
   requireManaged() { if (this.mode !== 'managed') fail(409, 'ENVIRONMENT_READ_ONLY', '当前使用环境变量配置，请在部署配置中修改'); }
   persist(next) { saveConfiguration(this.filename, next); this.state = next; }
-  async setup({ setupCode, password, baseUrl = '' }) {
+  async setup({ setupCode, username, password, baseUrl = '' }) {
     if (this.initialized || this.initializing) fail(409, 'ALREADY_INITIALIZED', '服务已初始化或正在初始化');
     if (typeof setupCode !== 'string' || setupCode.length > 128 || !equal(setupCode, this.state.setupCode)) fail(401, 'SETUP_UNAUTHORIZED', '初始化凭证无效');
+    const normalizedUsername = usernameInput(username);
     passwordInput(password);
     baseUrl = managedUrl(baseUrl);
     this.initializing = true;
     try {
       const record = await passwordRecord(password);
-      this.persist({ ...this.state, password: record, setupCode: null, baseUrl });
-      return { initialized: true };
+      this.persist({ ...this.state, username: normalizedUsername, password: record, setupCode: null, baseUrl });
+      return { initialized: true, username: normalizedUsername };
     } finally { this.initializing = false; }
+  }
+  cookieEpoch() {
+    if (this.mode === 'environment') return hash(this.adminToken).slice(0, 24);
+    return this.state.password?.hash?.slice(0, 24) || 'uninitialized';
+  }
+  issueCookieSession() {
+    this.requireInitialized();
+    const expiresAt = this.now() + COOKIE_SESSION_DURATION;
+    const nonce = randomBytes(12).toString('hex');
+    const payload = `${expiresAt}.${nonce}`;
+    const sig = createHmac('sha256', this.key).update(`kdyzm-cookie-v1:${this.cookieEpoch()}:${payload}`).digest('hex');
+    return { value: `${payload}.${sig}`, expiresAt };
+  }
+  verifyCookieHeader(cookieHeader) {
+    if (!this.initialized) return false;
+    const raw = parseCookieHeader(cookieHeader).get(SESSION_COOKIE_NAME);
+    if (!raw || raw.length > 200) return false;
+    const parts = raw.split('.');
+    if (parts.length !== 3) return false;
+    const [expStr, nonce, sig] = parts;
+    if (!/^\d{10,16}$/.test(expStr) || !/^[a-f0-9]{24}$/.test(nonce) || !/^[a-f0-9]{64}$/.test(sig)) return false;
+    const expiresAt = Number(expStr);
+    if (!Number.isSafeInteger(expiresAt) || expiresAt <= this.now()) return false;
+    const expected = createHmac('sha256', this.key).update(`kdyzm-cookie-v1:${this.cookieEpoch()}:${expStr}.${nonce}`).digest('hex');
+    return equal(sig, expected);
   }
   newSession() {
     for (const [key, expiresAt] of this.sessions) if (expiresAt <= this.now()) this.sessions.delete(key);
@@ -116,18 +165,26 @@ export class AdminConfiguration {
     this.sessions.set(hash(token), expiresAt);
     return { token, expiresAt };
   }
-  authenticate(token) {
+  authenticate(token, cookieHeader = '') {
     this.requireInitialized();
-    if (typeof token === 'string' && token.length <= 4096) {
+    if (typeof token === 'string' && token && token.length <= 4096) {
       if (this.mode === 'environment' && equal(token, this.adminToken)) return;
       const key = hash(token);
       if (this.sessions.get(key) > this.now()) return;
       this.sessions.delete(key);
     }
+    if (cookieHeader && this.verifyCookieHeader(cookieHeader)) return;
     fail(401, 'ADMIN_UNAUTHORIZED', '管理员凭证无效或会话已过期，请重新登录');
   }
-  async login(password) {
+  isAuthenticated(token, cookieHeader = '') {
+    if (!this.initialized) return false;
+    try { this.authenticate(token, cookieHeader); return true; } catch { return false; }
+  }
+  async login(password, username) {
     this.requireInitialized();
+    if (username !== undefined && username !== '') {
+      if (typeof username !== 'string' || !equal(username.trim(), this.username)) fail(401, 'ADMIN_UNAUTHORIZED', '用户名或密码错误');
+    }
     const record = this.state.password;
     const valid = this.mode === 'environment' ? typeof password === 'string' && password.length <= 4096 && equal(password, this.adminToken) : await matchesPassword(password, record);
     // A password changed while scrypt was running must not create a session for the old password.
@@ -139,13 +196,13 @@ export class AdminConfiguration {
     this.persist({ ...this.state, baseUrl: managedUrl(baseUrl), lanBaseUrl: managedUrl(lanBaseUrl) });
     return { configurationMode: this.mode, baseUrl: this.baseUrl, lanBaseUrl: this.lanBaseUrl };
   }
-  async changePassword(token, currentPassword, password) {
+  async changePassword(token, currentPassword, password, cookieHeader = '') {
     this.requireManaged();
     passwordInput(password);
     const record = this.state.password;
     if (!await matchesPassword(currentPassword, record)) fail(401, 'PASSWORD_INVALID', '当前管理员密码无效');
     const next = await passwordRecord(password);
-    this.authenticate(token);
+    this.authenticate(token, cookieHeader);
     if (record !== this.state.password) fail(401, 'ADMIN_UNAUTHORIZED', '管理员密码已更改，请重新登录');
     this.persist({ ...this.state, password: next });
     this.sessions.clear();

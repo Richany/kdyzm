@@ -94,7 +94,9 @@ function buildRows(data) {
     rows.push({
       shipment, order, account, familyId, familyName, platform, accountLabel,
       ...cls, stationName, subLocation, latestEvent, sortTime,
-      phones: Array.isArray(view.courierPhones) ? view.courierPhones.map(item => typeof item === 'string' ? item : (item?.phone || item?.text || '')).filter(Boolean) : [],
+      phones: Array.isArray(view.courierPhones)
+        ? view.courierPhones.map(item => typeof item === 'string' ? item : (item?.phone || item?.text || '')).filter(value => /^\+?\d{7,15}$/.test(value))
+        : [],
       requiresConfirm: !!view.requiresReceiptConfirmation,
       deliveryMode: view.deliveryMode || 'unknown',
     });

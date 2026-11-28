@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import QRCode from 'qrcode';
 import { Store } from './store.mjs';
-import { AdminConfiguration } from './configuration.mjs';
+import { AdminConfiguration, COOKIE_SESSION_DURATION, SESSION_COOKIE_NAME } from './configuration.mjs';
+import { createBrowserLoginManager } from './browser-login.mjs';
 import { createCollector } from './collectors.mjs';
 import { LogisticsRuleStore } from './logistics-rule-store.mjs';
 import { createSyncJobs } from './sync-jobs.mjs';
@@ -33,6 +34,8 @@ const STATIC = new Map([
   ['/admin.js', ['admin.js', 'text/javascript; charset=utf-8']],
   ['/parcels-web.js', ['parcels-web.js', 'text/javascript; charset=utf-8']],
   ['/parcels-web.css', ['parcels-web.css', 'text/css; charset=utf-8']],
+  ['/browser-login.js', ['browser-login.js', 'text/javascript; charset=utf-8']],
+  ['/browser-login.css', ['browser-login.css', 'text/css; charset=utf-8']],
   ['/station-admin.js', ['station-admin.js', 'text/javascript; charset=utf-8']],
   ['/station-admin.css', ['station-admin.css', 'text/css; charset=utf-8']],
   ['/sync-status.js', ['sync-status.js', 'text/javascript; charset=utf-8']],
@@ -55,7 +58,9 @@ function send(res, status, data, extra = {}) {
 }
 
 export function createService({ filename = ':memory:', encryptionKey, adminToken, baseUrl, lanBaseUrl,
-  now = Date.now, collector, fixture = false, scheduler = true, corsOrigins = [], log = console.log, aiRequest, enableDeviceApi = true } = {}) {
+  now = Date.now, collector, fixture = false, scheduler = true, corsOrigins = [], log = console.log, aiRequest,
+  enableDeviceApi = true, authMode = 'full', launchBrowser } = {}) {
+  if (!['full', 'readonly', 'none'].includes(authMode)) throw new Error('AUTH_MODE must be one of: full, readonly, none');
   const origins = new Set(corsOrigins.map(publicUrl));
   const configuration = new AdminConfiguration({ filename, encryptionKey, adminToken, baseUrl, lanBaseUrl, now, log });
   let logisticsRules;
@@ -109,11 +114,25 @@ export function createService({ filename = ':memory:', encryptionKey, adminToken
   const rate = new RateLimiter(now);
   jobs = createSyncJobs({ store, collector: collector || createCollector({ now, getLogisticsRules }), now,
     onImported: (accountId, shipmentIds) => enrichCandidates([accountId], shipmentIds) });
+  const browserLogin = createBrowserLoginManager({ store, jobs, fixture, now, launchBrowser });
   const running = jobs.running;
   const allowed = (device, id) => { if (!device.accountIds.includes(id)) fail(403, 'SCOPE_FORBIDDEN', '账号不在授权范围内'); };
+  const isSecureReq = req => Boolean(req.socket?.encrypted || req.headers['x-forwarded-proto'] === 'https');
+  const sessionCookieHeader = (req, value, maxAgeSeconds) =>
+    `${SESSION_COOKIE_NAME}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${isSecureReq(req) ? '; Secure' : ''}`;
   const admin = req => {
-    rate.check(`admin:${req.socket.remoteAddress}`, 120);
-    configuration.authenticate(req.headers['x-admin-token']);
+    rate.check(`admin:${req.socket.remoteAddress}`, 240);
+    if (authMode === 'none') return;
+    configuration.authenticate(req.headers['x-admin-token'], req.headers.cookie || '');
+  };
+  const recheckAdmin = req => {
+    if (authMode === 'none') return;
+    configuration.authenticate(req.headers['x-admin-token'], req.headers.cookie || '');
+  };
+  const parcelAccess = req => {
+    rate.check(`parcels:${req.socket.remoteAddress}`, 240);
+    if (authMode === 'none' || authMode === 'readonly') return;
+    configuration.authenticate(req.headers['x-admin-token'], req.headers.cookie || '');
   };
   const credentialLimit = req => {
     rate.check(`credentials:${req.socket.remoteAddress}`, 10, 10 * 60000);
@@ -133,7 +152,7 @@ export function createService({ filename = ':memory:', encryptionKey, adminToken
     return current;
   };
   const requestSync = id => jobs.request(id).done;
-  const cookieSync = createCookieSyncHandler({ store, jobs, configuration, now, rate, fixture, bodyOf, send, admin });
+  const cookieSync = createCookieSyncHandler({ store, jobs, configuration, now, rate, fixture, bodyOf, send, admin, recheckAdmin });
   const timer = scheduler ? setInterval(() => {
     jobs.runDue();
     recognition.runDue();
@@ -223,13 +242,38 @@ export function createService({ filename = ':memory:', encryptionKey, adminToken
       if (!path.startsWith('/v1/')) fail(404, 'NOT_FOUND', '接口不存在');
 
       if (path === '/v1/setup' && req.method === 'GET') { send(res, 200, configuration.status()); return; }
+      if (path === '/v1/web/session' && req.method === 'GET') {
+        const authenticated = authMode === 'none' || configuration.isAuthenticated(req.headers['x-admin-token'], req.headers.cookie || '');
+        send(res, 200, {
+          initialized: authMode === 'none' ? true : configuration.initialized,
+          needsSetup: authMode !== 'none' && !configuration.initialized,
+          mode: configuration.mode,
+          authMode,
+          authenticated,
+          canViewParcels: authMode === 'none' || authMode === 'readonly' || authenticated,
+          username: configuration.username,
+          webOnly: !enableDeviceApi,
+          browserLoginAvailable: browserLogin.isAvailable(),
+        });
+        return;
+      }
       if (path === '/v1/setup' && req.method === 'POST') {
         if (configuration.initialized) fail(409, 'ALREADY_INITIALIZED', '服务已初始化');
         credentialLimit(req);
-        const body = await bodyOf(req); onlyKeys(body, ['setupCode', 'password', 'baseUrl']);
+        const body = await bodyOf(req); onlyKeys(body, ['setupCode', 'username', 'password', 'baseUrl']);
         send(res, 200, await configuration.setup(body)); return;
       }
-      configuration.requireInitialized();
+      if (authMode !== 'none') {
+        // In readonly mode, parcel view still works even before setup (shows empty guide), while admin routes require initialization.
+        const isReadonlyParcelPath = authMode === 'readonly' && (
+          (path === '/v1/admin/parcels' && req.method === 'GET')
+          || (/^\/v1\/admin\/shipments\/[^/]+\/logistics$/.test(path) && req.method === 'GET')
+          || (path === '/v1/admin/operations' && req.method === 'POST')
+          || (path === '/v1/admin/accounts/sync' && req.method === 'POST')
+          || (/^\/v1\/admin\/orders\/[^/]+\/refresh$/.test(path) && req.method === 'POST')
+        );
+        if (!isReadonlyParcelPath) configuration.requireInitialized();
+      }
       if (path.startsWith('/v1/diagnostics/')) {
         rate.check(`diagnostics:${req.socket.remoteAddress}`, 120);
         const auth = req.headers.authorization;
@@ -255,8 +299,15 @@ export function createService({ filename = ':memory:', encryptionKey, adminToken
       if ((path.startsWith('/v1/cookie-sync/') || path.startsWith('/v1/admin/cookie-sync/')) && await cookieSync(req, res, url)) return;
       if (path === '/v1/admin/login' && req.method === 'POST') {
         credentialLimit(req);
-        const body = await bodyOf(req); onlyKeys(body, ['password']);
-        send(res, 200, await configuration.login(body.password)); return;
+        const body = await bodyOf(req); onlyKeys(body, ['username', 'password']);
+        const session = await configuration.login(body.password, body.username);
+        const cookie = configuration.issueCookieSession();
+        send(res, 200, session, { 'Set-Cookie': sessionCookieHeader(req, cookie.value, Math.floor(COOKIE_SESSION_DURATION / 1000)) });
+        return;
+      }
+      if (path === '/v1/admin/logout' && req.method === 'POST') {
+        send(res, 200, { ok: true }, { 'Set-Cookie': sessionCookieHeader(req, '', 0) });
+        return;
       }
 
       if (enableDeviceApi && path === '/v1/devices' && req.method === 'POST') {
@@ -274,21 +325,69 @@ export function createService({ filename = ':memory:', encryptionKey, adminToken
       if (enableDeviceApi && path === '/v1/pairing-codes' && req.method === 'POST') {
         admin(req);
         const body = await bodyOf(req);
-        configuration.authenticate(req.headers['x-admin-token']);
+        recheckAdmin(req);
         onlyKeys(body, ['accountIds', 'familyIds']);
         const baseUrl = configuration.baseUrl;
         if (!baseUrl) fail(409, 'BASE_URL_REQUIRED', '请先在设置中填写HTTPS服务地址，再生成绑定码');
         const pair = store.createPairing(body);
         const qrPayload = JSON.stringify({ schemaVersion: 1, baseUrl, code: pair.code });
         const qrDataUrl = await QRCode.toDataURL(qrPayload, { width: 256, margin: 2, errorCorrectionLevel: 'M' });
-        configuration.authenticate(req.headers['x-admin-token']);
+        recheckAdmin(req);
         send(res, 201, { ...pair, baseUrl, qrPayload, qrDataUrl }); return;
       }
       if (path.startsWith('/v1/admin/')) {
+        if (path === '/v1/admin/parcels' && req.method === 'GET') {
+          parcelAccess(req);
+          const requested = url.searchParams.getAll('accountId').filter(Boolean);
+          requested.forEach(id => { if (!store.account(id)) fail(404, 'NOT_FOUND', '账号不存在'); });
+          const parcels = store.adminParcels(requested.length ? requested : undefined);
+          const syncJobs = Object.fromEntries(store.accounts().map(account => [account.id, jobs.latest(account.id)]).filter(([, job]) => job));
+          send(res, 200, { ...parcels, syncJobs, serverTime: now() }); return;
+        }
+        const adminLogisticsPath = path.match(/^\/v1\/admin\/shipments\/([^/]+)\/logistics$/);
+        if (adminLogisticsPath && req.method === 'GET') {
+          parcelAccess(req);
+          send(res, 200, shipmentDetails(store, store.adminScope(), adminLogisticsPath[1])); return;
+        }
+        if (path === '/v1/admin/operations' && req.method === 'POST') {
+          parcelAccess(req);
+          const body = await bodyOf(req); onlyKeys(body, ['operations']);
+          parcelAccess(req);
+          send(res, 200, store.adminApplyOperations(body.operations)); return;
+        }
+        if (path === '/v1/admin/accounts/sync' && req.method === 'POST') {
+          parcelAccess(req);
+          const body = await bodyOf(req); onlyKeys(body, ['onlyIfStale']);
+          parcelAccess(req);
+          if (body.onlyIfStale !== undefined && typeof body.onlyIfStale !== 'boolean') fail(400, 'INVALID_INPUT', 'onlyIfStale 必须是布尔值');
+          const enabledIds = store.accounts().filter(account => account.enabled).map(account => account.id);
+          send(res, 202, { accepted: true, jobs: enabledIds.map(id => jobs.request(id, '', { onlyIfStale: body.onlyIfStale === true })).filter(Boolean).map(record => record.job) }); return;
+        }
+        const adminOrderRefresh = path.match(/^\/v1\/admin\/orders\/([^/]+)\/refresh$/);
+        if (adminOrderRefresh && req.method === 'POST') {
+          parcelAccess(req);
+          onlyKeys(await bodyOf(req), []);
+          parcelAccess(req);
+          const order = store.order(adminOrderRefresh[1]);
+          if (!order) fail(404, 'NOT_FOUND', '订单不存在');
+          send(res, 202, { accepted: true, jobs: [jobs.request(order.accountId, order.id).job] }); return;
+        }
         admin(req);
+        if (path === '/v1/admin/browser-login/start' && req.method === 'POST') {
+          const body = await bodyOf(req); recheckAdmin(req);
+          send(res, 201, await browserLogin.start(body)); return;
+        }
+        const browserLoginPath = path.match(/^\/v1\/admin\/browser-login\/([^/]+)(?:\/(screen|input|capture))?$/);
+        if (browserLoginPath) {
+          const [, sessionId, action] = browserLoginPath;
+          if (action === 'screen' && req.method === 'GET') { send(res, 200, await browserLogin.screen(sessionId)); return; }
+          if (action === 'input' && req.method === 'POST') { const body = await bodyOf(req); recheckAdmin(req); send(res, 200, await browserLogin.input(sessionId, body)); return; }
+          if (action === 'capture' && req.method === 'POST') { onlyKeys(await bodyOf(req), []); recheckAdmin(req); send(res, 200, await browserLogin.capture(sessionId)); return; }
+          if (!action && req.method === 'DELETE') { send(res, 200, await browserLogin.cancel(sessionId)); return; }
+        }
         if (path === '/v1/admin/diagnostic-tokens' && req.method === 'GET') { send(res, 200, { credentials: diagnosticAccess.list() }); return; }
         if (path === '/v1/admin/diagnostic-tokens' && req.method === 'POST') {
-          const body = await bodyOf(req); configuration.authenticate(req.headers['x-admin-token']);
+          const body = await bodyOf(req); recheckAdmin(req);
           send(res, 201, diagnosticAccess.create(body)); return;
         }
         const diagnosticToken = path.match(/^\/v1\/admin\/diagnostic-tokens\/([^/]+)$/);
@@ -300,51 +399,51 @@ export function createService({ filename = ':memory:', encryptionKey, adminToken
         const completionStatus = () => ({ config: pickupCompletion.config(), ...pickupCompletionAi.status() });
         if (path === '/v1/admin/pickup-completion' && req.method === 'GET') { send(res, 200, completionStatus()); return; }
         if (path === '/v1/admin/pickup-completion' && req.method === 'PUT') {
-          const body = await bodyOf(req); configuration.authenticate(req.headers['x-admin-token']);
+          const body = await bodyOf(req); recheckAdmin(req);
           pickupCompletion.saveConfig(body); pickupCompletionAi.configChanged();
           send(res, 200, completionStatus()); return;
         }
         if (path === '/v1/admin/pickup-completion/history' && req.method === 'GET') { send(res, 200, { changes: pickupCompletionAi.history(), candidates: pickupCompletionAi.candidates() }); return; }
         if (path === '/v1/admin/pickup-completion/candidates' && req.method === 'GET') { send(res, 200, { candidates: pickupCompletionAi.candidates() }); return; }
         if (path === '/v1/admin/pickup-completion/rollback' && req.method === 'POST') {
-          const body = await bodyOf(req); onlyKeys(body, ['historyId']); configuration.authenticate(req.headers['x-admin-token']);
+          const body = await bodyOf(req); onlyKeys(body, ['historyId']); recheckAdmin(req);
           send(res, 200, { change: pickupCompletionAi.rollback(body.historyId) }); return;
         }
         const channelList = () => { const config = stations.aiConfig(); return { channels: stations.aiChannels(), dailyLimit: config.dailyLimit, usageToday: config.usageToday, defaultChannelId: config.channelId }; };
         if (path === '/v1/admin/ai-channels' && req.method === 'GET') { send(res, 200, channelList()); return; }
         if (path === '/v1/admin/ai-channels' && req.method === 'POST') {
-          const body = await bodyOf(req); configuration.authenticate(req.headers['x-admin-token']);
+          const body = await bodyOf(req); recheckAdmin(req);
           stations.saveAiChannel(undefined, body); send(res, 201, channelList()); return;
         }
         const aiChannelPath = path.match(/^\/v1\/admin\/ai-channels\/([^/]+)(\/test)?$/);
         if (aiChannelPath && !aiChannelPath[2] && req.method === 'PATCH') {
-          const body = await bodyOf(req); configuration.authenticate(req.headers['x-admin-token']);
+          const body = await bodyOf(req); recheckAdmin(req);
           send(res, 200, { channel: stations.saveAiChannel(aiChannelPath[1], body) }); return;
         }
         if (aiChannelPath?.[2] && req.method === 'POST') {
-          onlyKeys(await bodyOf(req), []); configuration.authenticate(req.headers['x-admin-token']);
+          onlyKeys(await bodyOf(req), []); recheckAdmin(req);
           rate.check('station-ai:test', 5, 60000);
-          const result = await aiAssistance.test(aiChannelPath[1]); configuration.authenticate(req.headers['x-admin-token']);
+          const result = await aiAssistance.test(aiChannelPath[1]); recheckAdmin(req);
           send(res, 200, result); return;
         }
         if (path === '/v1/admin/logistics-rules' && req.method === 'GET') { send(res, 200, logisticsRules.read()); return; }
         if (path === '/v1/admin/logistics-rules' && req.method === 'PATCH') {
-          const body = await bodyOf(req); configuration.authenticate(req.headers['x-admin-token']);
+          const body = await bodyOf(req); recheckAdmin(req);
           send(res, 200, logisticsRules.save(body)); return;
         }
         if (path === '/v1/admin/logistics-rules/test' && req.method === 'POST') {
-          const body = await bodyOf(req); configuration.authenticate(req.headers['x-admin-token']);
+          const body = await bodyOf(req); recheckAdmin(req);
           send(res, 200, logisticsRules.test(body)); return;
         }
         if (path === '/v1/admin/stations' && req.method === 'GET') { send(res, 200, { stations: stations.stations(), revision: stations.revision }); return; }
         if (path === '/v1/admin/stations' && req.method === 'POST') {
-          const body = await bodyOf(req); configuration.authenticate(req.headers['x-admin-token']);
+          const body = await bodyOf(req); recheckAdmin(req);
           send(res, 201, { station: stations.saveStation(undefined, body) }); return;
         }
         const stationPath = path.match(/^\/v1\/admin\/stations\/([^/]+)$/);
         if (stationPath && req.method === 'PATCH') {
           if (!stations.station(stationPath[1])) fail(404, 'NOT_FOUND', '站点不存在');
-          const body = await bodyOf(req); configuration.authenticate(req.headers['x-admin-token']);
+          const body = await bodyOf(req); recheckAdmin(req);
           send(res, 200, { station: stations.saveStation(stationPath[1], body) }); return;
         }
         if (path === '/v1/admin/matching-feedback' && req.method === 'GET') {
@@ -362,7 +461,7 @@ export function createService({ filename = ':memory:', encryptionKey, adminToken
         if (path === '/v1/admin/station-candidates' && req.method === 'GET') { send(res, 200, { candidates: stations.candidates(), running: !!stationAi.running }); return; }
         const candidatePath = path.match(/^\/v1\/admin\/station-candidates\/([^/]+)\/(approve|ignore)$/);
         if (candidatePath && req.method === 'POST') {
-          const body = await bodyOf(req); configuration.authenticate(req.headers['x-admin-token']);
+          const body = await bodyOf(req); recheckAdmin(req);
           if (candidatePath[2] === 'ignore') { onlyKeys(body, []); send(res, 200, { candidate: stations.ignoreCandidate(candidatePath[1]) }); }
           else send(res, 200, stations.approveCandidate(candidatePath[1], body));
           return;
@@ -371,7 +470,7 @@ export function createService({ filename = ':memory:', encryptionKey, adminToken
         if (path === '/v1/admin/logistics-ai' && req.method === 'GET') { send(res, 200, { candidates: logisticsAi.candidates(), running: !!logisticsAi.running, dailyLearning: logisticsDaily.summary() }); return; }
         const logisticsCandidatePath = path.match(/^\/v1\/admin\/logistics-ai\/([^/]+)\/ignore$/);
         if (logisticsCandidatePath && req.method === 'POST') {
-          onlyKeys(await bodyOf(req), []); configuration.authenticate(req.headers['x-admin-token']);
+          onlyKeys(await bodyOf(req), []); recheckAdmin(req);
           send(res, 200, { candidate: logisticsAi.ignore(logisticsCandidatePath[1]) }); return;
         }
         if (path === '/v1/admin/ai-optimization/history' && req.method === 'GET') {
@@ -379,90 +478,61 @@ export function createService({ filename = ':memory:', encryptionKey, adminToken
         }
         const optimizationRollback = path.match(/^\/v1\/admin\/ai-optimization\/history\/(station_alias|logistics_rule)\/([^/]+)\/rollback$/);
         if (optimizationRollback && req.method === 'POST') {
-          onlyKeys(await bodyOf(req), []); configuration.authenticate(req.headers['x-admin-token']);
+          onlyKeys(await bodyOf(req), []); recheckAdmin(req);
           const change = optimizationRollback[1] === 'station_alias' ? stations.rollbackAutomaticAlias(optimizationRollback[2]) : logisticsAi.rollback(optimizationRollback[2]);
           send(res, 200, { change }); return;
         }
         if (path === '/v1/admin/station-ai' && req.method === 'PATCH') {
-          const body = await bodyOf(req); configuration.authenticate(req.headers['x-admin-token']);
+          const body = await bodyOf(req); recheckAdmin(req);
           send(res, 200, { config: stations.saveAiConfig(body) }); return;
         }
         if (path === '/v1/admin/station-ai/test' && req.method === 'POST') {
-          onlyKeys(await bodyOf(req), []); configuration.authenticate(req.headers['x-admin-token']);
+          onlyKeys(await bodyOf(req), []); recheckAdmin(req);
           rate.check('station-ai:test', 5, 60000);
-          const result = await stationAi.testConnection(); configuration.authenticate(req.headers['x-admin-token']);
+          const result = await stationAi.testConnection(); recheckAdmin(req);
           send(res, 200, result); return;
         }
         if (path === '/v1/admin/station-ai/run' && req.method === 'POST') {
-          onlyKeys(await bodyOf(req), []); configuration.authenticate(req.headers['x-admin-token']);
+          onlyKeys(await bodyOf(req), []); recheckAdmin(req);
           rate.check('station-ai:run', 10, 60000);
           send(res, 202, stationAi.request()); return;
         }
         if (path === '/v1/admin/families' && req.method === 'GET') { send(res, 200, { families: store.families() }); return; }
         if (path === '/v1/admin/families' && req.method === 'POST') {
-          const body = await bodyOf(req); configuration.authenticate(req.headers['x-admin-token']);
+          const body = await bodyOf(req); recheckAdmin(req);
           send(res, 201, { family: store.saveFamily(body) }); return;
         }
         const familyPath = path.match(/^\/v1\/admin\/families\/([^/]+)$/);
         if (familyPath && req.method === 'PATCH') {
           if (!store.family(familyPath[1])) fail(404, 'NOT_FOUND', '家人不存在');
-          const body = await bodyOf(req); configuration.authenticate(req.headers['x-admin-token']);
+          const body = await bodyOf(req); recheckAdmin(req);
           send(res, 200, { family: store.saveFamily(body, familyPath[1]) }); return;
         }
         const devicePath = enableDeviceApi ? path.match(/^\/v1\/admin\/devices\/([^/]+)$/) : null;
         if (devicePath && req.method === 'PATCH') {
-          const body = await bodyOf(req); configuration.authenticate(req.headers['x-admin-token']);
+          const body = await bodyOf(req); recheckAdmin(req);
           send(res, 200, { device: store.updateDevice(devicePath[1], body) }); return;
-        }
-        if (path === '/v1/admin/parcels' && req.method === 'GET') {
-          const requested = url.searchParams.getAll('accountId').filter(Boolean);
-          requested.forEach(id => { if (!store.account(id)) fail(404, 'NOT_FOUND', '账号不存在'); });
-          const parcels = store.adminParcels(requested.length ? requested : undefined);
-          const syncJobs = Object.fromEntries(store.accounts().map(account => [account.id, jobs.latest(account.id)]).filter(([, job]) => job));
-          send(res, 200, { ...parcels, syncJobs, serverTime: now() }); return;
-        }
-        const adminLogisticsPath = path.match(/^\/v1\/admin\/shipments\/([^/]+)\/logistics$/);
-        if (adminLogisticsPath && req.method === 'GET') {
-          send(res, 200, shipmentDetails(store, store.adminScope(), adminLogisticsPath[1])); return;
-        }
-        if (path === '/v1/admin/operations' && req.method === 'POST') {
-          const body = await bodyOf(req); onlyKeys(body, ['operations']);
-          configuration.authenticate(req.headers['x-admin-token']);
-          send(res, 200, store.adminApplyOperations(body.operations)); return;
-        }
-        if (path === '/v1/admin/accounts/sync' && req.method === 'POST') {
-          const body = await bodyOf(req); onlyKeys(body, ['onlyIfStale']);
-          configuration.authenticate(req.headers['x-admin-token']);
-          if (body.onlyIfStale !== undefined && typeof body.onlyIfStale !== 'boolean') fail(400, 'INVALID_INPUT', 'onlyIfStale 必须是布尔值');
-          const enabledIds = store.accounts().filter(account => account.enabled).map(account => account.id);
-          send(res, 202, { accepted: true, jobs: enabledIds.map(id => jobs.request(id, '', { onlyIfStale: body.onlyIfStale === true })).filter(Boolean).map(record => record.job) }); return;
-        }
-        const adminOrderRefresh = path.match(/^\/v1\/admin\/orders\/([^/]+)\/refresh$/);
-        if (adminOrderRefresh && req.method === 'POST') {
-          onlyKeys(await bodyOf(req), []);
-          configuration.authenticate(req.headers['x-admin-token']);
-          const order = store.order(adminOrderRefresh[1]);
-          if (!order) fail(404, 'NOT_FOUND', '订单不存在');
-          send(res, 202, { accepted: true, jobs: [jobs.request(order.accountId, order.id).job] }); return;
         }
         if (path === '/v1/admin/status' && req.method === 'GET') { send(res, 200, { fixture, serverVersion, ...(enableDeviceApi ? {} : { webOnly: true }), baseUrl: configuration.baseUrl, lanBaseUrl: configuration.lanBaseUrl, configurationMode: configuration.mode }); return; }
         if (path === '/v1/admin/settings' && req.method === 'PATCH') {
           const body = await bodyOf(req); onlyKeys(body, ['baseUrl', 'lanBaseUrl']);
-          configuration.authenticate(req.headers['x-admin-token']);
+          recheckAdmin(req);
           send(res, 200, configuration.settings(body.baseUrl, body.lanBaseUrl)); return;
         }
         if (path === '/v1/admin/password' && req.method === 'POST') {
           credentialLimit(req);
           const body = await bodyOf(req); onlyKeys(body, ['currentPassword', 'password']);
-          configuration.authenticate(req.headers['x-admin-token']);
-          send(res, 200, await configuration.changePassword(req.headers['x-admin-token'], body.currentPassword, body.password)); return;
+          recheckAdmin(req);
+          const nextSession = await configuration.changePassword(req.headers['x-admin-token'], body.currentPassword, body.password, req.headers.cookie || '');
+          const nextCookie = configuration.issueCookieSession();
+          send(res, 200, nextSession, { 'Set-Cookie': sessionCookieHeader(req, nextCookie.value, Math.floor(COOKIE_SESSION_DURATION / 1000)) }); return;
         }
         if (path === '/v1/admin/accounts' && req.method === 'GET') {
           send(res, 200, { accounts: store.accounts().map(account => ({ ...account, syncJob: jobs.latest(account.id) })), serverTime: now() }); return;
         }
         if (path === '/v1/admin/accounts' && req.method === 'POST') {
           const body = await bodyOf(req);
-          configuration.authenticate(req.headers['x-admin-token']);
+          recheckAdmin(req);
           send(res, 201, { account: store.saveAccount(body, undefined, fixture) }); return;
         }
         if (enableDeviceApi && path === '/v1/admin/devices' && req.method === 'GET') { send(res, 200, { devices: store.devices() }); return; }
@@ -471,12 +541,12 @@ export function createService({ filename = ':memory:', encryptionKey, adminToken
           if (!store.account(accountPath[1])) fail(404, 'NOT_FOUND', '账号不存在');
           if (!accountPath[2] && req.method === 'PATCH') {
             const body = await bodyOf(req);
-            configuration.authenticate(req.headers['x-admin-token']);
+            recheckAdmin(req);
             send(res, 200, { account: store.saveAccount(body, accountPath[1], fixture) }); return;
           }
           if (accountPath[2] && req.method === 'POST') {
             const body = await bodyOf(req);
-            configuration.authenticate(req.headers['x-admin-token']);
+            recheckAdmin(req);
             onlyKeys(body, []); send(res, 202, { accepted: true, jobs: [jobs.request(accountPath[1]).job] }); return;
           }
         }
@@ -612,11 +682,13 @@ export function createService({ filename = ':memory:', encryptionKey, adminToken
     async close() {
       cookieSync.close();
       unsubscribeOptimization();
+      const browserClosing = browserLogin.close();
       const dailyClosing = logisticsDaily.close();
       const recognitionClosing = recognition.close();
       const recognitionAiClosing = recognitionAi.close();
       aiAssistance.close();
       if (timer) clearInterval(timer);
+      await browserClosing;
       await dailyClosing;
       await recognitionClosing;
       await recognitionAiClosing;

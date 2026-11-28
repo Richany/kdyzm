@@ -1,11 +1,12 @@
 name: kdyzm
 services:
   kdyzm:
-    # 拉取通过 CI 验收的纯 Web 版最新镜像（支持 linux/amd64 与 linux/arm64）。
+    # 拉取通过 CI 验收的纯 Web 版最新镜像（内置 Chromium 网页登录，支持 linux/amd64 与 linux/arm64）。
     image: ghcr.io/richany/kdyzm:latest
     pull_policy: always
     restart: unless-stopped
     init: true
+    shm_size: 256m
     ports:
       # 在可信内网打开 http://服务器IP:8787 即可使用完整 Web 界面；不要把明文端口直接暴露公网。
       # 若通过同机反代暴露 HTTPS，可将 BIND_ADDRESS 设为 127.0.0.1。
@@ -16,7 +17,12 @@ services:
       PORT: "8787"
       DATA_DIR: /data
       TZ: Asia/Shanghai
-      # 新部署留空：首次打开页面使用容器日志里的 KDYZM_SETUP_CODE 设置管理员密码，加密密钥自动生成。
+      # 认证模式：
+      #   readonly（默认）：看包裹/查轨迹/复制取件码/标记已取免登录；修改账号与设置需要登录（30天免重登）
+      #   none：纯内网完全免登录，打开即用全部功能
+      #   full：全站都需要登录（同样支持 30 天免重登与 iOS 钥匙链）
+      AUTH_MODE: ${AUTH_MODE:-readonly}
+      # 新部署留空：首次进入后台管理时使用容器日志里的 KDYZM_SETUP_CODE 设置用户名与密码，加密密钥自动生成。
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
       COOKIE_ENCRYPTION_KEY: ${COOKIE_ENCRYPTION_KEY:-}
@@ -25,7 +31,7 @@ services:
       - kdyzm-data:/data
     read_only: true
     tmpfs:
-      - /tmp:rw,noexec,nosuid,size=64m
+      - /tmp:rw,noexec,nosuid,size=256m
     cap_drop:
       - ALL
     security_opt:

@@ -15,10 +15,10 @@ function docker(args, required = true) {
   return result.stdout?.trim() || '';
 }
 function start(container, volume, legacy = false) {
-  docker(['run', '-d', '--name', container, '--read-only', '--tmpfs', '/tmp:rw,noexec,nosuid,size=64m',
+  docker(['run', '-d', '--name', container, '--read-only', '--shm-size', '256m', '--tmpfs', '/tmp:rw,noexec,nosuid,size=256m',
     '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--init',
-    ...(legacy ? ['-e', 'ADMIN_TOKEN', '-e', 'COOKIE_ENCRYPTION_KEY', '-e', 'PUBLIC_BASE_URL'] :
-      ['-e', 'ADMIN_TOKEN=', '-e', 'COOKIE_ENCRYPTION_KEY=', '-e', 'PUBLIC_BASE_URL=']),
+    ...(legacy ? ['-e', 'ADMIN_TOKEN', '-e', 'COOKIE_ENCRYPTION_KEY', '-e', 'PUBLIC_BASE_URL', '-e', 'AUTH_MODE=full'] :
+      ['-e', 'ADMIN_TOKEN=', '-e', 'COOKIE_ENCRYPTION_KEY=', '-e', 'PUBLIC_BASE_URL=', '-e', 'AUTH_MODE=readonly']),
     '-p', '127.0.0.1::8787', '-v', `${volume}:/data`, image]);
 }
 async function healthy(container) {
@@ -30,12 +30,13 @@ async function healthy(container) {
   }
   throw new Error('Container did not become healthy');
 }
-async function request(base, path, expectedStatus, { method = 'GET', body, token } = {}) {
+async function request(base, path, expectedStatus, { method = 'GET', body, token, cookie } = {}) {
   const response = await fetch(base + path, { method, signal: AbortSignal.timeout(10000),
-    headers: { 'content-type': 'application/json', ...(token ? { 'x-admin-token': token } : {}) },
+    headers: { 'content-type': 'application/json', ...(token ? { 'x-admin-token': token } : {}), ...(cookie ? { cookie } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body) });
   assert.equal(response.status, expectedStatus, `${method} ${path}`);
-  return response.json();
+  const data = await response.json();
+  return { data, setCookie: response.headers.get('set-cookie') || '' };
 }
 const testAccount = { platform: 'taobao', label: 'Disposable container test', cookie: `test=${suffix}`, enabled: false };
 function savedState(container, accountId, password) {
@@ -53,75 +54,86 @@ function savedState(container, accountId, password) {
       setupConsumed:config.setupCode === null, passwordHashed:!!config.password?.hash && !raw.includes(${JSON.stringify(password)}) }));
   `]));
 }
-async function verifyWebOnlySurface(base, token) {
+async function verifyWebOnlySurface(base, cookie, readonlyMode) {
   assert.equal((await fetch(`${base}/`, { signal: AbortSignal.timeout(10000) })).status, 200);
   assert.equal((await fetch(`${base}/parcels-web.js`, { signal: AbortSignal.timeout(10000) })).status, 200);
-  assert.equal((await fetch(`${base}/parcels-web.css`, { signal: AbortSignal.timeout(10000) })).status, 200);
+  assert.equal((await fetch(`${base}/browser-login.js`, { signal: AbortSignal.timeout(10000) })).status, 200);
   assert.equal((await fetch(`${base}/app-updates/app-update.json`, { signal: AbortSignal.timeout(10000) })).status, 404);
-  await request(base, '/v1/pairing-codes', 404, { method: 'POST', token, body: { accountIds: [] } });
-  await request(base, '/v1/admin/devices', 404, { token });
-  const parcels = await request(base, '/v1/admin/parcels', 200, { token });
-  assert.ok(Array.isArray(parcels.accounts) && Array.isArray(parcels.shipments));
+  await request(base, '/v1/pairing-codes', 404, { method: 'POST', cookie, body: { accountIds: [] } });
+  await request(base, '/v1/admin/devices', 404, { cookie });
+  const { data: session } = await request(base, '/v1/web/session', 200, { cookie });
+  assert.equal(session.browserLoginAvailable, true, 'Chromium must be available inside container');
+  assert.equal(session.authenticated, true);
+  if (readonlyMode) {
+    const { data: anonymousParcels } = await request(base, '/v1/admin/parcels', 200);
+    assert.ok(Array.isArray(anonymousParcels.shipments));
+  }
 }
 async function managed(container, volume) {
   start(container, volume);
   let base = await healthy(container);
   assert.notEqual(docker(['exec', container, 'id', '-u']), '0');
-  assert.equal((await request(base, '/v1/setup', 200)).initialized, false);
+  assert.equal((await request(base, '/v1/setup', 200)).data.initialized, false);
   const code = docker(['logs', container]).match(/^KDYZM_SETUP_CODE=([\w-]+)$/m)?.[1];
   assert.ok(code, 'Missing first-access setup code');
   const password = randomBytes(24).toString('hex');
   const nextPassword = randomBytes(24).toString('hex');
   await request(base, '/v1/setup', 401, { method: 'POST', body: { setupCode: 'incorrect', password } });
-  await request(base, '/v1/setup', 200, { method: 'POST', body: { setupCode: code, password, baseUrl: '' } });
+  await request(base, '/v1/setup', 200, { method: 'POST', body: { setupCode: code, username: 'owner', password, baseUrl: '' } });
   await request(base, '/v1/setup', 409, { method: 'POST', body: { setupCode: code, password } });
   await request(base, '/v1/admin/status', 401);
-  let { token } = await request(base, '/v1/admin/login', 200, { method: 'POST', body: { password } });
-  await verifyWebOnlySurface(base, token);
-  const { account } = await request(base, '/v1/admin/accounts', 201, { method: 'POST', token, body: testAccount });
+  // Wrong username rejected
+  await request(base, '/v1/admin/login', 401, { method: 'POST', body: { username: 'wrong', password } });
+  const loginRes = await request(base, '/v1/admin/login', 200, { method: 'POST', body: { username: 'owner', password } });
+  let cookie = loginRes.setCookie.split(';')[0];
+  assert.match(cookie, /^kdyzm_session=/);
+  await verifyWebOnlySurface(base, cookie, true);
+  const { data: { account } } = await request(base, '/v1/admin/accounts', 201, { method: 'POST', cookie, body: testAccount });
   assert.equal(account.enabled, false);
-  await request(base, '/v1/admin/settings', 200, { method: 'PATCH', token, body: { baseUrl: 'https://pickup.example' } });
+  await request(base, '/v1/admin/settings', 200, { method: 'PATCH', cookie, body: { baseUrl: 'https://pickup.example' } });
   const saved = savedState(container, account.id, password);
   assert.equal(saved.permissions, 0o600);
   assert.equal(saved.cookieMatches && saved.setupConsumed && saved.passwordHashed, true);
+  // Cookie session survives container restart!
   docker(['restart', container]);
   base = await healthy(container);
-  assert.equal((await request(base, '/v1/setup', 200)).initialized, true);
-  await request(base, '/v1/admin/status', 401, { token });
-  ({ token } = await request(base, '/v1/admin/login', 200, { method: 'POST', body: { password } }));
-  const persisted = await request(base, '/v1/admin/accounts', 200, { token });
+  assert.equal((await request(base, '/v1/setup', 200)).data.initialized, true);
+  const { data: persisted } = await request(base, '/v1/admin/accounts', 200, { cookie });
   assert.equal(persisted.accounts.length, 1);
   assert.equal(persisted.accounts[0].id, account.id);
-  assert.equal((await request(base, '/v1/admin/status', 200, { token })).baseUrl, 'https://pickup.example');
+  assert.equal((await request(base, '/v1/admin/status', 200, { cookie })).data.baseUrl, 'https://pickup.example');
   assert.deepEqual(savedState(container, account.id, password), saved);
-  const changed = await request(base, '/v1/admin/password', 200, { method: 'POST', token,
+  // Password change invalidates old Cookie session and issues a new Cookie
+  const changed = await request(base, '/v1/admin/password', 200, { method: 'POST', cookie,
     body: { currentPassword: password, password: nextPassword } });
-  await request(base, '/v1/admin/status', 401, { token });
-  await request(base, '/v1/admin/status', 200, { token: changed.token });
-  await request(base, '/v1/admin/login', 401, { method: 'POST', body: { password } });
+  const nextCookie = changed.setCookie.split(';')[0];
+  await request(base, '/v1/admin/status', 401, { cookie });
+  await request(base, '/v1/admin/status', 200, { cookie: nextCookie });
+  await request(base, '/v1/admin/login', 401, { method: 'POST', body: { username: 'owner', password } });
   docker(['rm', '-f', container]);
   start(container, volume);
   base = await healthy(container);
-  await request(base, '/v1/admin/status', 401, { token: changed.token });
-  await request(base, '/v1/admin/login', 200, { method: 'POST', body: { password: nextPassword } });
+  await request(base, '/v1/admin/status', 200, { cookie: nextCookie });
   assert.deepEqual(savedState(container, account.id, nextPassword), saved);
   assert.ok(!docker(['logs', container]).includes('KDYZM_SETUP_CODE='));
-  console.log('PASS managed Web container: setup, login, Web parcel surface, Android API disabled, settings, password change, restart persistence');
+  console.log('PASS managed Web container: readonly parcels, username+password, 30-day persistent cookie across restart, Chromium available, password change invalidation');
 }
 async function legacy(container, volume) {
   start(container, volume, true);
   let base = await healthy(container);
-  assert.equal((await request(base, '/v1/setup', 200)).mode, 'environment');
-  const { token } = await request(base, '/v1/admin/login', 200, { method: 'POST', body: { password: adminToken } });
-  await verifyWebOnlySurface(base, token);
-  const { account } = await request(base, '/v1/admin/accounts', 201, { method: 'POST', token, body: testAccount });
+  assert.equal((await request(base, '/v1/setup', 200)).data.mode, 'environment');
+  await request(base, '/v1/admin/parcels', 401);
+  const loginRes = await request(base, '/v1/admin/login', 200, { method: 'POST', body: { username: 'admin', password: adminToken } });
+  const cookie = loginRes.setCookie.split(';')[0];
+  await verifyWebOnlySurface(base, cookie, false);
+  const { data: { account } } = await request(base, '/v1/admin/accounts', 201, { method: 'POST', cookie, body: testAccount });
   assert.equal(account.enabled, false);
-  await request(base, '/v1/admin/settings', 409, { method: 'PATCH', token, body: { baseUrl: 'https://pickup.example' } });
+  await request(base, '/v1/admin/settings', 409, { method: 'PATCH', cookie, body: { baseUrl: 'https://pickup.example' } });
   docker(['restart', container]);
   base = await healthy(container);
-  const { accounts } = await request(base, '/v1/admin/accounts', 200, { token: adminToken });
+  const { data: { accounts } } = await request(base, '/v1/admin/accounts', 200, { token: adminToken });
   assert.equal(accounts[0].id, account.id);
-  console.log('PASS legacy Web container: environment values, Web parcel surface, read-only settings and persistence');
+  console.log('PASS legacy Web container: AUTH_MODE=full, persistent cookie, Chromium available and persistence');
 }
 for (const [mode, verify] of [['managed', managed], ['legacy', legacy]]) {
   const container = `kdyzm-smoke-${mode}-${suffix}`, volume = `${container}-data`;

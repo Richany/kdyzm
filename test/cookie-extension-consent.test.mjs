@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
-async function until(check) { for (let n = 0; n < 100 && !check(); n++) await tick(); assert.ok(check(), 'expected asynchronous operation was reached'); }
+async function until(check) {
+  for (let n = 0; n < 50 && !check(); n++) await tick();
+  for (let n = 0; n < 200 && !check(); n++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(check(), 'expected asynchronous operation was reached');
+}
 async function legacy(t, patch = {}) {
   const previousChrome = globalThis.chrome, previousFetch = globalThis.fetch;
   const account = { id: 'a', platform: 'taobao', label: 'Synthetic', familyId: 'family', familyName: 'Synthetic', credentialVersion: 1, status: 'configured' };

@@ -372,19 +372,23 @@ export function createService({ filename = ':memory:', encryptionKey, adminToken
           if (!order) fail(404, 'NOT_FOUND', '订单不存在');
           send(res, 202, { accepted: true, jobs: [jobs.request(order.accountId, order.id).job] }); return;
         }
-        admin(req);
+        const browserLoginPath = path.match(/^\/v1\/admin\/browser-login\/([^/]+)(?:\/(screen|input|capture))?$/);
         if (path === '/v1/admin/browser-login/start' && req.method === 'POST') {
+          rate.check(`browser-login-start:${req.socket.remoteAddress}`, 30);
+          recheckAdmin(req);
           const body = await bodyOf(req); recheckAdmin(req);
           send(res, 201, await browserLogin.start(body)); return;
         }
-        const browserLoginPath = path.match(/^\/v1\/admin\/browser-login\/([^/]+)(?:\/(screen|input|capture))?$/);
         if (browserLoginPath) {
+          rate.check(`browser-login:${req.socket.remoteAddress}`, 1200);
+          recheckAdmin(req);
           const [, sessionId, action] = browserLoginPath;
           if (action === 'screen' && req.method === 'GET') { send(res, 200, await browserLogin.screen(sessionId)); return; }
           if (action === 'input' && req.method === 'POST') { const body = await bodyOf(req); recheckAdmin(req); send(res, 200, await browserLogin.input(sessionId, body)); return; }
           if (action === 'capture' && req.method === 'POST') { onlyKeys(await bodyOf(req), []); recheckAdmin(req); send(res, 200, await browserLogin.capture(sessionId)); return; }
           if (!action && req.method === 'DELETE') { send(res, 200, await browserLogin.cancel(sessionId)); return; }
         }
+        admin(req);
         if (path === '/v1/admin/diagnostic-tokens' && req.method === 'GET') { send(res, 200, { credentials: diagnosticAccess.list() }); return; }
         if (path === '/v1/admin/diagnostic-tokens' && req.method === 'POST') {
           const body = await bodyOf(req); recheckAdmin(req);

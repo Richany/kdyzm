@@ -7,8 +7,8 @@
         <label>管理员用户名<input id="setup-username" name="username" type="text" autocomplete="username" value="admin" required maxlength="64"></label>
         <div class="row"><label>管理员密码<input id="setup-password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128" aria-describedby="password-hint"></label><label>确认密码<input id="setup-confirm" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></label></div>
         <p id="password-hint" class="hint">密码长度为 12–128 个字符，请妥善保存。</p>
-        <label>HTTPS 服务地址（可选，仅 Chrome 插件远程同步时需要）<input id="setup-base-url" type="url" autocomplete="url" placeholder="https://pickcode.example.com" aria-describedby="setup-url-hint"></label>
-        <p id="setup-url-hint" class="hint">纯内网网页查看快递可直接留空；后续如需使用 Chrome 插件远程同步 Cookie，可随时在“服务设置”中补充。</p>
+        <label>HTTPS 服务地址（可选，可留空）<input id="setup-base-url" type="url" autocomplete="url" placeholder="https://pickcode.example.com" aria-describedby="setup-url-hint"></label>
+        <p id="setup-url-hint" class="hint">纯内网使用请直接留空即可。</p>
         <div class="actions"><button>完成初始化</button><button id="setup-back-parcels" type="button" class="secondary" hidden>返回看包裹</button></div>
       </form>
     </section>
@@ -47,12 +47,12 @@
 </div>
 <div id="page-accounts" hidden><div class="heading"><div><p class="eyebrow">ACCOUNT WORKSPACE</p><h1>账号管理</h1><p class="subtitle">按角色分组管理你的多个淘宝、拼多多、京东账号，支持网页直接扫码/手机号验证登录。</p></div><div class="actions"><button id="browser-login-add" type="button">🌐 网页登录添加账号</button><button id="new-family" class="secondary">＋ 新增角色</button></div></div>
 <div class="metrics"><div class="metric"><span>角色分组</span><p id="metric-families">0</p></div><div class="metric"><span>平台账号</span><p id="metric-accounts">0</p></div><div class="metric"><span>最近采集成功</span><p id="metric-connected">0</p></div><div class="metric warn"><span>需要处理</span><p id="metric-attention">0</p></div></div>
-<div class="workbench"><aside class="people"><div class="people-head">角色分组</div><label class="search"><input id="family-search" placeholder="搜索角色" aria-label="搜索角色"></label><div id="families"></div></aside><section class="accounts-panel"><div class="panel-head"><div class="panel-title"><span class="avatar" id="family-avatar">人</span><div><h2 id="family-title">待归属</h2><p id="family-description" class="hint"></p></div></div><div class="actions"><button id="new-account" class="secondary">＋ 手动贴 Cookie</button><button id="family-cookie-sync" class="secondary" disabled>插件同步授权</button><button id="rename-family" class="textbtn" aria-label="重命名角色">⋯</button></div></div><div class="filter-tabs"><button id="filter-all" class="active textbtn">全部账号</button><button id="filter-attention" class="textbtn">需要处理</button><button id="refresh" class="textbtn">刷新状态</button></div><div class="account-head"><span>平台账号</span><span>登录与采集状态</span><span>最近成功采集</span><span>操作</span></div><div id="accounts"></div><p class="account-note hint">账号 Cookie 经 AES 加密保存在本机数据卷中，不会明文回显或外传。</p></section></div></div>
+<div class="workbench"><aside class="people"><div class="people-head">角色分组</div><label class="search"><input id="family-search" placeholder="搜索角色" aria-label="搜索角色"></label><div id="families"></div></aside><section class="accounts-panel"><div class="panel-head"><div class="panel-title"><span class="avatar" id="family-avatar">人</span><div><h2 id="family-title">待归属</h2><p id="family-description" class="hint"></p></div></div><div class="actions"><button id="new-account" class="secondary">＋ 手动贴 Cookie</button><button id="rename-family" class="textbtn" aria-label="重命名角色">⋯</button></div></div><div class="filter-tabs"><button id="filter-all" class="active textbtn">全部账号</button><button id="filter-attention" class="textbtn">需要处理</button><button id="refresh" class="textbtn">刷新状态</button></div><div class="account-head"><span>平台账号</span><span>登录与采集状态</span><span>最近成功采集</span><span>操作</span></div><div id="accounts"></div><p class="account-note hint">账号 Cookie 经 AES 加密保存在本机数据卷中，不会明文回显或外传。</p></section></div></div>
 <div id="page-settings" hidden><div class="heading"><div><p class="eyebrow">SERVICE SETTINGS</p><h1 id="settings-page-title">服务设置</h1></div></div>
       <nav class="settings-tabs admin-settings-tabs" aria-label="服务设置"><button id="basic-settings-tab" class="active" type="button">基础设置</button><button id="station-settings-tab" type="button">站点管理</button><button id="logistics-settings-tab" type="button">物流识别规则</button><button id="pickup-completion-settings-tab" type="button">取件自动监测</button></nav>
       <div id="settings-basic-view"><section><h2>服务设置</h2><p id="configuration-hint" class="hint"></p><p>当前服务地址：<span id="configured-base-url"></span></p><p>认证模式：<span id="configured-auth-mode"></span></p>
         <div id="managed-settings" hidden>
-          <form id="settings-form"><label>HTTPS 服务地址（用于 Chrome 插件同步）<input id="settings-base-url" type="url" autocomplete="url" placeholder="https://pickcode.example.com" aria-describedby="settings-url-hint"></label><p id="settings-url-hint" class="hint">仅填写域名与可选端口。纯内网网页查快递及网页登录均无需填写。</p><button>保存地址</button></form>
+          <form id="settings-form"><label>HTTPS 服务地址（可选，内网可留空）<input id="settings-base-url" type="url" autocomplete="url" placeholder="https://pickcode.example.com" aria-describedby="settings-url-hint"></label><p id="settings-url-hint" class="hint">仅当配置公网反向代理 HTTPS 域名时按需填写；纯内网查快递与网页登录均无需填写。</p><button>保存地址</button></form>
           <form id="password-form"><h3>修改管理员密码</h3><label>当前密码<input id="current-password" type="password" autocomplete="current-password" required></label><div class="row"><label>新密码<input id="new-password" type="password" autocomplete="new-password" required minlength="12" maxlength="128" aria-describedby="change-password-hint"></label><label>确认新密码<input id="confirm-password" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></label></div><p id="change-password-hint" class="hint">新密码为 12–128 个字符。修改后其他浏览器的登录会话会立即失效。</p><button>修改密码</button></form>
         </div>
         <details id="diagnostic-panel" class="ai-settings" open><summary>只读诊断 API</summary><div class="settings-body">
@@ -179,11 +179,18 @@
   </form>
   <div id="bl-step-stage" hidden>
     <div class="bl-stage-wrap">
-      <div id="bl-shortcuts" class="bl-shortcuts"></div>
-      <div id="bl-viewport" class="bl-viewport"><div id="bl-loading" class="bl-loading">正在打开官方登录页…</div><img id="bl-screen" alt="远程平台登录画面" hidden></div>
+      <div class="bl-top-bar">
+        <div id="bl-shortcuts" class="bl-shortcuts"></div>
+        <div id="bl-zoom-controls" class="bl-zoom-controls">
+          <button type="button" data-zoom="fit">适应窗口</button>
+          <button type="button" class="secondary" data-zoom="125">125%</button>
+          <button type="button" class="secondary" data-zoom="150">150%</button>
+        </div>
+      </div>
+      <div class="bl-viewport-scroll"><div id="bl-viewport" class="bl-viewport"><div id="bl-loading" class="bl-loading">正在打开官方登录页…</div><img id="bl-screen" alt="远程平台登录画面" hidden></div></div>
       <p id="bl-url" class="bl-url"></p>
       <form id="bl-type-form" class="bl-input-bar">
-        <input id="bl-type-input" type="text" autocomplete="off" placeholder="先点画面输入框，再在此输入手机号或验证码后点发送">
+        <input id="bl-type-input" type="text" autocomplete="off" placeholder="先点画面里的输入框，再在此输入手机号或验证码后点发送（电脑也可直接敲键盘）">
         <button type="submit">发送文字</button>
         <button id="bl-key-backspace" type="button" class="secondary">退格</button>
         <button id="bl-key-enter" type="button" class="secondary">回车</button>
@@ -200,26 +207,12 @@
 <dialog id="account-dialog" class="drawer"><div class="dialog-head"><h2 id="account-dialog-title"><span id="account-heading">添加平台账号</span></h2><button type="button" class="close secondary" data-close="account-dialog" aria-label="关闭">×</button></div><div class="dialog-body">        <form id="account-form">
           <input id="account-id" type="hidden">
           <label>所属角色<select id="account-family"></select></label><div class="row"><label>平台<select id="platform"><option value="taobao">淘宝</option><option value="pdd">拼多多</option><option value="jd">京东</option><option disabled>抖音商城 · 待接入</option></select></label><label>账号名称<input id="label" required maxlength="80" placeholder="例如：淘宝大号 / 拼多多买菜号"></label></div>
-          <label>平台 Cookie<textarea id="cookie" rows="3" maxlength="16384" autocomplete="off" spellcheck="false" placeholder="可手动粘贴 Cookie，或直接使用网页登录更新"></textarea></label>
+          <label>平台 Cookie<textarea id="cookie" rows="3" maxlength="16384" autocomplete="off" spellcheck="false" placeholder="可手动粘贴 Cookie，或直接使用「网页重新登录」自动获取"></textarea></label>
           <div class="row"><label>采集间隔<select id="interval"><option value="15">15 分钟</option><option value="30">30 分钟</option><option value="60">60 分钟</option></select></label><label class="checkbox"><input id="enabled" type="checkbox" checked>启用自动同步</label></div>
           <p class="hint">三个平台自动错开约 5 分钟采集。更新已有账号时，留空保留原 Cookie。保存不会立刻访问平台，可点击账号的“立即采集”。</p>
           <div class="actions"><button>保存账号</button><button id="account-browser-relogin" type="button" class="secondary" hidden>🌐 网页重新登录</button><button id="account-collect" type="button" class="secondary" hidden>立即采集</button><button id="cancel-edit" type="button" class="secondary">取消编辑</button></div>
         </form>
-        <section id="cookie-sync-panel" hidden aria-labelledby="cookie-sync-title">
-          <h3 id="cookie-sync-title">浏览器 Cookie 同步（可选）</h3>
-          <p id="cookie-sync-hint" class="hint">保存账号后可生成一次性配对信息，供 Chrome 插件同步 Cookie。后台不会显示原始 Cookie 或令牌。</p>
-          <div id="cookie-sync-target" class="hint"></div>
-          <div class="actions"><button id="cookie-sync-generate" type="button">生成一次性配对</button><button id="cookie-sync-copy" type="button" class="secondary" hidden>复制插件配对信息</button></div>
-          <div id="cookie-sync-pairing" hidden>
-            <p>后台地址：<span id="cookie-sync-base-url"></span></p>
-            <p>一次性配对码：<strong id="cookie-sync-code"></strong></p>
-            <p id="cookie-sync-expires" class="hint"></p>
-          </div>
-          <div class="cookie-sync-connections"><h4>当前授权</h4><div id="cookie-sync-connections"></div></div>
-        </section>
         </div></dialog>
-<dialog id="family-cookie-sync-dialog"><div class="dialog-head"><h2>插件同步授权</h2><button type="button" class="close secondary" data-close="family-cookie-sync-dialog" aria-label="关闭">×</button></div><div class="dialog-body"><p id="family-cookie-sync-summary" class="hint"></p><p class="hint">当前及以后支持的平台账号都会包含在此角色范围内；Chrome 插件会在本地选择具体要同步的账号并请求同意。</p><div id="family-cookie-sync-accounts" class="family-cookie-sync-accounts"></div><div class="actions"><button id="family-cookie-sync-generate" type="button">生成一次性配对</button><button id="family-cookie-sync-copy" type="button" class="secondary" hidden>复制插件配对信息</button></div><div id="family-cookie-sync-pairing" hidden><p>后台地址：<span id="family-cookie-sync-base-url"></span></p><p>一次性配对码：<strong id="family-cookie-sync-code"></strong></p><p id="family-cookie-sync-expires" class="hint"></p></div><div class="family-cookie-sync-grants"><h3>当前角色授权</h3><div id="family-cookie-sync-connections"></div></div></div></dialog>
-<dialog id="cookie-sync-request-dialog"><div class="dialog-head"><h2>浏览器同步请求</h2><button type="button" class="close secondary" data-close="cookie-sync-request-dialog" aria-label="关闭">×</button></div><div class="dialog-body"><p id="cookie-sync-request-summary" class="hint"></p><div id="cookie-sync-request-platforms" class="family-cookie-sync-accounts"></div><p id="cookie-sync-request-hint" class="hint">授权后，插件可以同步此角色当前及未来的平台账号；新增平台首次同步仍需在插件中确认。此操作不会授予插件管理员权限。</p><label>授权给此角色<select id="cookie-sync-request-family"></select></label><p id="cookie-sync-request-create" class="hint" hidden>尚无角色分组，请先创建一个角色。</p><div class="actions"><button id="cookie-sync-request-create-button" type="button" class="secondary" hidden>创建角色</button><button id="cookie-sync-request-approve" type="button">授权给此角色</button></div><p id="cookie-sync-request-status" class="hint" role="status"></p></div></dialog>
 <dialog id="family-dialog" class=""><div class="dialog-head"><h2 id="family-dialog-title">新增角色</h2><button type="button" class="close secondary" data-close="family-dialog" aria-label="关闭">×</button></div><div class="dialog-body"><form id="family-form"><input type="hidden" id="family-edit-id"><label>角色名称<input id="family-name" required maxlength="80" placeholder="例如：本人 / 小号 / 家人"></label><div class="actions"><button>保存角色</button></div></form></div></dialog>
 <dialog id="station-review-dialog"><div class="dialog-head"><div><h2>核对并加入站点</h2><p class="hint">确认前请检查原文与标准站点</p></div><button type="button" class="close secondary" id="station-review-close" aria-label="关闭">×</button></div><form id="station-review-form" class="dialog-body"><div id="review-evidence" class="review-evidence"></div><label>标准站点选择<span class="required">*</span><select id="review-station" required></select></label><div id="review-new-fields" hidden><label>新站点标准名称<input id="review-new-name" maxlength="160"></label><label>新站点地区<input id="review-new-region" maxlength="120" placeholder="例如：中山 · 石岐"></label></div><label>原文站点别名<input id="review-alias" required maxlength="120"></label><label>子位置<input id="review-sub-location" maxlength="120" placeholder="例如：2号柜"></label><div class="dialog-actions"><button id="review-cancel" class="secondary" type="button">取消</button><button type="submit">确认加入</button></div></form></dialog>
 <script type="module" src="/admin.js"></script></body></html>

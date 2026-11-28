@@ -27,24 +27,6 @@ let parcelsWeb;
 let browserLoginUi;
 let logisticsAdmin;
 let pickupCompletionAdmin;
-let cookieSyncGeneration = 0;
-let cookieSyncAccountId = '';
-let cookieSyncPairing = null;
-let familyCookieSyncGeneration = 0;
-let familyCookieSyncId = '';
-let familyCookieSyncPairing = null;
-let cookieSyncRequestCode = (() => {
-  const hash = typeof location === 'undefined' ? '' : location.hash;
-  const match = hash.match(/(?:^|[#&])cookie-sync-request=([^&]*)/);
-  let value = '';
-  try { value = match ? decodeURIComponent(match[1]) : ''; } catch { value = ''; }
-  if (match && typeof history !== 'undefined') history.replaceState(null, '', location.pathname + location.search);
-  return /^CR-[A-Za-z0-9_-]{43}$/.test(value) ? value : '';
-})();
-let cookieSyncRequestGeneration = 0;
-let cookieSyncRequest = null;
-let cookieSyncRequestState = 'pending';
-let preserveCookieSyncRequestOnClose = false;
 const serverClock = createServerClock();
 const syncSubmitting = new Map();
 const syncRows = new Map();
@@ -99,7 +81,6 @@ async function run(fn, owner) {
     controls.forEach((control, index) => { control.disabled = disabled[index]; });
     if (button) button.textContent = label;
     if (owner) { busy.delete(owner); owner.removeAttribute('aria-busy'); }
-    if (owner === $('cookie-sync-request-approve') && cookieSyncRequestState === 'approved') owner.disabled = true;
     if (owner === $('account-form')) $('platform').disabled = Boolean($('account-id').value);
     renderSyncStates();
   }
@@ -159,146 +140,6 @@ async function loadDiagnosticCredentials() {
     throw error;
   }
 }
-function clearCookieSync() {
-  cookieSyncGeneration += 1; cookieSyncAccountId = ''; cookieSyncPairing = null;
-  $('cookie-sync-panel').hidden = true; $('cookie-sync-pairing').hidden = true; $('cookie-sync-copy').hidden = true;
-  $('cookie-sync-code').textContent = ''; $('cookie-sync-base-url').textContent = ''; $('cookie-sync-expires').textContent = '';
-  $('cookie-sync-target').textContent = ''; $('cookie-sync-connections').replaceChildren();
-}
-function cookieSyncIsCurrent(generation, accountId) {
-  return hasAdminSession() && generation === cookieSyncGeneration && accountId === cookieSyncAccountId && $('account-id').value === accountId && $('account-dialog').open;
-}
-function renderCookieConnections(connections = []) {
-  const container = $('cookie-sync-connections'); container.replaceChildren();
-  if (!connections.length) { container.append(node('p', '暂无浏览器授权。', 'empty')); return; }
-  for (const connection of connections) {
-    const generation = cookieSyncGeneration; const accountId = cookieSyncAccountId;
-    const item = node('div', '', 'item');
-    item.append(node('strong', connection.name || connection.identityHint || '浏览器授权'));
-    item.append(node('p', `${platformOf(connection.platform).label} · 最近同步 ${date(connection.lastSyncAt)} · 到期 ${date(connection.expiresAt)}`, 'hint'));
-    if (connection.identityHint) item.append(node('p', `身份：${connection.identityHint}`, 'hint'));
-    const revoke = action('撤销', async () => {
-      if (!confirm(`撤销“${connection.name || '此浏览器'}”的 Cookie 同步授权？`)) return;
-      await api(`/v1/admin/cookie-sync/connections/${encodeURIComponent(connection.id)}`, { method: 'DELETE' });
-      if (!cookieSyncIsCurrent(generation, accountId)) return;
-      await loadCookieConnections(accountId, generation); notice('浏览器 Cookie 同步授权已撤销。');
-    }, 'danger');
-    if (connection.revokedAt || connection.expiresAt <= Date.now()) item.append(node('p', connection.revokedAt ? '已撤销' : '已到期', 'hint'));
-    else { item.append(node('div', '', 'actions')); item.lastChild.append(revoke); }
-    container.append(item);
-  }
-}
-async function loadCookieConnections(accountId, generation = cookieSyncGeneration) {
-  const result = await api(`/v1/admin/cookie-sync/connections?accountId=${encodeURIComponent(accountId)}`);
-  if (cookieSyncIsCurrent(generation, accountId)) renderCookieConnections(result.connections || []);
-}
-function openCookieSync(account) {
-  cookieSyncGeneration += 1; cookieSyncAccountId = account.id; cookieSyncPairing = null;
-  const generation = cookieSyncGeneration;
-  $('cookie-sync-panel').hidden = false; $('cookie-sync-pairing').hidden = true; $('cookie-sync-copy').hidden = true;
-  $('cookie-sync-code').textContent = ''; $('cookie-sync-base-url').textContent = '';
-  $('cookie-sync-target').textContent = `目标：${familyName(account.familyId || '')} · ${platformOf(account.platform).label} · ${account.label}`;
-  $('cookie-sync-connections').replaceChildren(node('p', '正在读取当前授权…', 'hint'));
-  loadCookieConnections(account.id, generation).catch(error => {
-    if (cookieSyncIsCurrent(generation, account.id)) { $('cookie-sync-connections').replaceChildren(node('p', error.message, 'account-error')); }
-  });
-}
-async function generateCookiePairing() {
-  const accountId = cookieSyncAccountId; const generation = cookieSyncGeneration;
-  if (!accountId) return;
-  $('cookie-sync-pairing').hidden = true; $('cookie-sync-copy').hidden = true; cookieSyncPairing = null;
-  const result = await api('/v1/admin/cookie-sync/pairing', { method: 'POST', body: JSON.stringify({ accountId }) });
-  if (!cookieSyncIsCurrent(generation, accountId)) return;
-  cookieSyncPairing = { schemaVersion: 1, kind: 'cookie-sync', baseUrl: result.baseUrl, code: result.code };
-  $('cookie-sync-base-url').textContent = result.baseUrl || '';
-  $('cookie-sync-code').textContent = result.code || '';
-  $('cookie-sync-expires').textContent = `有效至 ${date(result.expiresAt)}；使用一次后失效。`;
-  $('cookie-sync-pairing').hidden = false; $('cookie-sync-copy').hidden = false;
-}
-function clearFamilyCookieSync() {
-  familyCookieSyncGeneration += 1; familyCookieSyncId = ''; familyCookieSyncPairing = null;
-  $('family-cookie-sync-pairing').hidden = true; $('family-cookie-sync-copy').hidden = true;
-  $('family-cookie-sync-code').textContent = ''; $('family-cookie-sync-base-url').textContent = ''; $('family-cookie-sync-expires').textContent = '';
-  $('family-cookie-sync-summary').textContent = ''; $('family-cookie-sync-accounts').replaceChildren(); $('family-cookie-sync-connections').replaceChildren();
-}
-function familyCookieSyncIsCurrent(generation, familyId) {
-  return hasAdminSession() && generation === familyCookieSyncGeneration && familyId === familyCookieSyncId && selectedFamily === familyId && $('family-cookie-sync-dialog').open;
-}
-function renderFamilyCookieConnections(connections = []) {
-  const container = $('family-cookie-sync-connections'); container.replaceChildren();
-  if (!connections.length) { container.append(node('p', '暂无浏览器授权。', 'empty')); return; }
-  for (const connection of connections) {
-    const generation = familyCookieSyncGeneration; const familyId = familyCookieSyncId;
-    const item = node('div', '', 'item'); item.append(node('strong', connection.name || '浏览器授权'), node('p', `创建于 ${date(connection.createdAt)} · 到期 ${date(connection.expiresAt)}`, 'hint'));
-    if (connection.revokedAt) item.append(node('p', `已撤销 ${date(connection.revokedAt)}`, 'hint'));
-    else item.append(action('撤销', async () => {
-      if (!confirm(`撤销“${connection.name || '此浏览器'}”的 Cookie 同步授权？`)) return;
-      await api(`/v1/admin/cookie-sync/families/connections/${encodeURIComponent(connection.id)}`, { method: 'DELETE' });
-      if (!familyCookieSyncIsCurrent(generation, familyId)) return;
-      await loadFamilyCookieConnections(familyId, generation); notice('角色 Cookie 同步授权已撤销。');
-    }, 'danger'));
-    container.append(item);
-  }
-}
-async function loadFamilyCookieConnections(familyId, generation = familyCookieSyncGeneration) {
-  const result = await api(`/v1/admin/cookie-sync/families/connections?familyId=${encodeURIComponent(familyId)}`);
-  if (familyCookieSyncIsCurrent(generation, familyId)) renderFamilyCookieConnections(result.connections || []);
-}
-function openFamilyCookieSync() {
-  const family = families.find(value => value.id === selectedFamily); if (!family) return;
-  familyCookieSyncGeneration += 1; familyCookieSyncId = family.id; familyCookieSyncPairing = null;
-  const generation = familyCookieSyncGeneration;
-  $('family-cookie-sync-summary').textContent = `${family.name} · 当前 ${accounts.filter(account => account.familyId === family.id).map(account => `${platformOf(account.platform).label} · ${account.label}`).join('、') || '暂无账号，以后新增账号可用'}`;
-  $('family-cookie-sync-accounts').replaceChildren(...accounts.filter(account => account.familyId === family.id).map(account => node('p', `${platformOf(account.platform).label} · ${account.label}`, 'hint')));
-  $('family-cookie-sync-pairing').hidden = true; $('family-cookie-sync-copy').hidden = true; $('family-cookie-sync-code').textContent = ''; $('family-cookie-sync-base-url').textContent = '';
-  $('family-cookie-sync-connections').replaceChildren(node('p', '正在读取当前授权…', 'hint')); $('family-cookie-sync-dialog').showModal();
-  loadFamilyCookieConnections(family.id, generation).catch(error => { if (familyCookieSyncIsCurrent(generation, family.id)) $('family-cookie-sync-connections').replaceChildren(node('p', error.message, 'account-error')); });
-}
-async function generateFamilyCookiePairing() {
-  const familyId = familyCookieSyncId; const generation = familyCookieSyncGeneration; if (!familyId) return;
-  const result = await api('/v1/admin/cookie-sync/families/pairing', { method: 'POST', body: JSON.stringify({ familyId }) });
-  if (!familyCookieSyncIsCurrent(generation, familyId)) return;
-  familyCookieSyncPairing = { schemaVersion: 1, kind: 'cookie-sync-family', baseUrl: result.baseUrl, code: result.code };
-  $('family-cookie-sync-base-url').textContent = result.baseUrl || ''; $('family-cookie-sync-code').textContent = result.code || '';
-  $('family-cookie-sync-expires').textContent = `有效至 ${date(result.expiresAt)}；使用一次后失效。`; $('family-cookie-sync-pairing').hidden = false; $('family-cookie-sync-copy').hidden = false;
-}
-function clearCookieSyncRequest() {
-  cookieSyncRequestGeneration += 1; cookieSyncRequestCode = ''; cookieSyncRequest = null;
-  cookieSyncRequestState = 'approved';
-}
-function renderCookieSyncRequest() {
-  if (!cookieSyncRequest || !hasAdminSession() || cookieSyncRequestState === 'approved') return;
-  const dialog = $('cookie-sync-request-dialog'); cookieSyncRequestGeneration += 1;
-  $('cookie-sync-request-summary').textContent = `浏览器：${cookieSyncRequest.name || '未命名浏览器'} · 有效至 ${date(cookieSyncRequest.expiresAt)}`;
-  $('cookie-sync-request-platforms').replaceChildren(...(cookieSyncRequest.platforms || []).map(platform => node('p', platformOf(platform).label, 'hint')));
-  const select = $('cookie-sync-request-family'); const placeholder = node('option', '请选择角色'); placeholder.value = ''; placeholder.disabled = true; placeholder.selected = true;
-  select.replaceChildren(placeholder, ...families.map(family => node('option', family.name))); families.forEach((family, index) => { select.options[index + 1].value = family.id; }); select.value = '';
-  const hasFamilies = families.length > 0; const actionable = hasFamilies && !!select.value && (!cookieSyncRequest.status || cookieSyncRequest.status === 'pending'); select.hidden = !hasFamilies; $('cookie-sync-request-approve').disabled = !actionable;
-  $('cookie-sync-request-create').hidden = hasFamilies; $('cookie-sync-request-create-button').hidden = hasFamilies ? true : false;
-  $('cookie-sync-request-status').textContent = cookieSyncRequest.status && cookieSyncRequest.status !== 'pending' ? `此请求当前状态：${cookieSyncRequest.status}。` : '';
-  if (!dialog.open) dialog.showModal();
-}
-async function loadCookieSyncRequest() {
-  if (!hasAdminSession() || !cookieSyncRequestCode || cookieSyncRequestState !== 'pending') return;
-  cookieSyncRequestState = 'loading'; const requestToken = token; const generation = ++cookieSyncRequestGeneration;
-  try {
-    const result = await api(`/v1/admin/cookie-sync/families/requests/${encodeURIComponent(cookieSyncRequestCode)}`);
-    if (!hasAdminSession() || token !== requestToken || generation !== cookieSyncRequestGeneration || cookieSyncRequestState !== 'loading') return;
-    cookieSyncRequest = result; cookieSyncRequestState = 'pending'; renderCookieSyncRequest();
-  } catch (error) {
-    if (token === requestToken && generation === cookieSyncRequestGeneration) { cookieSyncRequestState = 'approved'; notice(error.message, true); }
-  }
-}
-async function approveCookieSyncRequest() {
-  const familyId = $('cookie-sync-request-family').value; const code = cookieSyncRequestCode; const requestToken = token; const generation = cookieSyncRequestGeneration;
-  if (!families.some(family => family.id === familyId) || !code || !cookieSyncRequest || cookieSyncRequestState !== 'pending') return;
-  cookieSyncRequestState = 'approving'; $('cookie-sync-request-approve').disabled = true;
-  try {
-    await api(`/v1/admin/cookie-sync/families/requests/${encodeURIComponent(code)}/approve`, { method: 'POST', body: JSON.stringify({ familyId }) });
-    if (!hasAdminSession() || token !== requestToken || generation !== cookieSyncRequestGeneration || !$('cookie-sync-request-dialog').open) return;
-    clearCookieSyncRequest(); $('cookie-sync-request-status').textContent = '已授权。请返回插件继续选择要同步的平台账号。'; $('cookie-sync-request-create-button').hidden = true;
-  } finally { if (cookieSyncRequestState === 'approving') cookieSyncRequestState = 'pending'; }
-}
 function showLogin(canReturn = authMode === 'readonly') {
   $('auth-shell').hidden = false;
   $('workspace').hidden = true;
@@ -327,8 +168,6 @@ function enterWorkspace(page = 'parcels') {
 function clearSession(returnToParcels = false) {
   diagnosticGeneration += 1; diagnosticCredentials = []; clearDiagnosticToken();
   $('diagnostic-credentials').replaceChildren(); $('diagnostic-status').textContent = '尚未读取诊断凭据。';
-  clearCookieSync();
-  clearFamilyCookieSync();
   browserLoginUi?.close();
   logisticsAdmin?.reset();
   pickupCompletionAdmin?.reset();
@@ -375,7 +214,6 @@ async function checkSetup() {
     if (adminSignedIn) {
       await refresh();
       enterWorkspace('parcels');
-      await loadCookieSyncRequest();
     } else if (session.canViewParcels) {
       enterWorkspace('parcels');
     } else if (session.initialized) {
@@ -403,11 +241,11 @@ function renderSettings(status) {
   configurationMode = status.configurationMode;
   baseUrl = status.baseUrl || '';
   if (status.fixture !== undefined) $('fixture-notice').hidden = !status.fixture;
-  $('configured-base-url').textContent = baseUrl || '尚未设置（纯内网 Web 查看无需填写）';
+  $('configured-base-url').textContent = baseUrl || '尚未设置（纯内网使用无需填写）';
   if ($('configured-auth-mode')) $('configured-auth-mode').textContent = authModeNames[authMode] || authMode;
   $('configuration-hint').textContent = configurationMode === 'environment'
     ? '服务地址和管理员密钥由环境变量管理，如需修改请更新部署环境变量并重启服务。只读诊断 API 凭据可在下方管理。'
-    : '地址和管理员密码可在此修改。未设置服务地址时，仍可完整使用网页查看包裹与网页登录添加账号。';
+    : '管理员密码与服务地址可在此修改。纯内网使用无需填写服务地址。';
   $('managed-settings').hidden = configurationMode !== 'managed';
   if (!settingsDirty) {
     $('settings-base-url').value = baseUrl;
@@ -539,10 +377,10 @@ function edit(account) {
       browserLoginUi?.open({ platform: account.platform, familyId: account.familyId || '', label: account.label, accountId: account.id });
     };
   }
-  $('account-dialog').showModal(); openCookieSync(account);
+  $('account-dialog').showModal();
 }
 function resetForm() {
-  clearCookieSync(); $('account-form').reset(); $('account-id').value = ''; $('platform').disabled = false;
+  $('account-form').reset(); $('account-id').value = ''; $('platform').disabled = false;
   $('account-heading').textContent = '添加平台账号';
   if ($('account-browser-relogin')) $('account-browser-relogin').hidden = true;
 }
@@ -572,7 +410,6 @@ function renderFamilies() {
   $('family-title').textContent = familyName(selectedFamily);
   $('family-avatar').textContent = selectedFamily ? familyName(selectedFamily).slice(0, 1) : '?';
   $('family-description').textContent = selectedFamily ? `${accounts.filter(a => a.familyId === selectedFamily).length} 个平台账号 · 支持在“我的包裹”按此角色一键筛选` : '未分组账号；可先分配角色便于筛选管理';
-  $('family-cookie-sync').disabled = !selectedFamily;
   $('rename-family').hidden = !selectedFamily;
 }
 function fillAccountFamilies(value) {
@@ -599,9 +436,9 @@ function showPage(page) {
   if (page === 'settings') run(loadDiagnosticCredentials, $('diagnostic-reload'));
 }
 for (const id of ['parcels', 'accounts', 'settings']) $(`nav-${id}`).addEventListener('click', () => showPage(id));
-for (const id of ['account-dialog', 'family-dialog', 'family-cookie-sync-dialog', 'cookie-sync-request-dialog']) {
+for (const id of ['account-dialog', 'family-dialog']) {
   document.querySelector(`[data-close="${id}"]`)?.addEventListener('click', () => $(id).close());
-  $(id).addEventListener('close', () => { if (id === 'account-dialog') { $('cookie').value = ''; clearCookieSync(); } if (id === 'family-cookie-sync-dialog') clearFamilyCookieSync(); });
+  $(id).addEventListener('close', () => { if (id === 'account-dialog') $('cookie').value = ''; });
 }
 $('browser-login-add')?.addEventListener('click', () => browserLoginUi?.open({ platform: 'pdd', familyId: selectedFamily }));
 $('new-account').addEventListener('click', () => {
@@ -610,22 +447,6 @@ $('new-account').addEventListener('click', () => {
 $('family-search').addEventListener('input', () => { familySearch = $('family-search').value.trim(); renderFamilies(); });
 $('filter-all').addEventListener('click', () => { attentionOnly = false; $('filter-all').classList.toggle('active', true); $('filter-attention').classList.toggle('active', false); renderAccounts(); });
 $('filter-attention').addEventListener('click', () => { attentionOnly = true; $('filter-all').classList.toggle('active', false); $('filter-attention').classList.toggle('active', true); renderAccounts(); });
-$('family-cookie-sync').addEventListener('click', openFamilyCookieSync);
-$('family-cookie-sync-generate').addEventListener('click', event => run(generateFamilyCookiePairing, event.currentTarget));
-$('family-cookie-sync-copy').addEventListener('click', event => run(async () => {
-  if (!familyCookieSyncPairing) return;
-  await navigator.clipboard.writeText(JSON.stringify(familyCookieSyncPairing)); notice('插件配对 JSON 已复制。');
-}, event.currentTarget));
-$('cookie-sync-request-dialog').addEventListener('close', () => {
-  if (preserveCookieSyncRequestOnClose) { preserveCookieSyncRequestOnClose = false; cookieSyncRequestGeneration += 1; return; }
-  clearCookieSyncRequest();
-});
-$('cookie-sync-request-family').addEventListener('change', () => {
-  const selected = $('cookie-sync-request-family').value;
-  $('cookie-sync-request-approve').disabled = !families.some(family => family.id === selected) || !cookieSyncRequest || cookieSyncRequestState !== 'pending';
-});
-$('cookie-sync-request-approve').addEventListener('click', event => run(approveCookieSyncRequest, event.currentTarget));
-$('cookie-sync-request-create-button').addEventListener('click', () => { preserveCookieSyncRequestOnClose = true; $('cookie-sync-request-dialog').close(); openFamily(); });
 function openFamily(id = '') {
   $('family-edit-id').value = id; $('family-name').value = id ? familyName(id) : '';
   $('family-dialog-title').textContent = id ? '重命名角色' : '新增角色'; $('family-dialog').showModal();
@@ -644,7 +465,7 @@ confirmPassword('new-password', 'confirm-password');
 submit('family-form', async () => {
   const id = $('family-edit-id').value;
   const result = await api(id ? `/v1/admin/families/${encodeURIComponent(id)}` : '/v1/admin/families', { method: id ? 'PATCH' : 'POST', body: JSON.stringify({ name: $('family-name').value.trim() }) });
-  selectedFamily = result.family.id; $('family-dialog').close(); await refreshAfterChange(); renderCookieSyncRequest(); notice('角色已保存。');
+  selectedFamily = result.family.id; $('family-dialog').close(); await refreshAfterChange(); notice('角色已保存。');
 });
 submit('setup-form', async () => {
   const address = validateBaseUrl($('setup-base-url').value);
@@ -669,7 +490,6 @@ submit('login-form', async () => {
     notice('');
     enterWorkspace(pendingPage || 'parcels');
     pendingPage = 'parcels';
-    await loadCookieSyncRequest();
   } catch (error) { clearSession(false); throw error; }
   finally { $('admin-token').value = ''; }
 });
@@ -714,11 +534,6 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden && hasAdminSession()) run(() => refresh(false));
 });
 $('cancel-edit').addEventListener('click', () => { resetForm(); $('account-dialog').close(); });
-$('cookie-sync-generate').addEventListener('click', event => run(generateCookiePairing, event.currentTarget));
-$('cookie-sync-copy').addEventListener('click', event => run(async () => {
-  if (!cookieSyncPairing) return;
-  await navigator.clipboard.writeText(JSON.stringify(cookieSyncPairing)); notice('插件配对信息已复制。');
-}, event.currentTarget));
 submit('account-form', async () => {
   const id = $('account-id').value;
   const body = { platform: $('platform').value, familyId: $('account-family').value, label: $('label').value, intervalMinutes: Number($('interval').value), enabled: $('enabled').checked };

@@ -168,13 +168,13 @@ test('browser login session supports interactive click/type/drag, blocks non-pla
   assert.equal(frame1.json.status, 'ready');
   assert.match(frame1.json.image, /^data:image\/jpeg;base64,/);
 
-  // Interactive tap (mobile), type, drag all return fresh screenshot frames
+  // Interactive click, type, drag all return fresh screenshot frames
   const clickRes = await req(`/v1/admin/browser-login/${id}/input`, { method: 'POST', body: { type: 'click', x: 120, y: 200 } });
   assert.equal(clickRes.status, 200);
   assert.match(clickRes.json.image, /^data:image\/jpeg;base64,/);
   await req(`/v1/admin/browser-login/${id}/input`, { method: 'POST', body: { type: 'type', text: '13800138000' } });
   await req(`/v1/admin/browser-login/${id}/input`, { method: 'POST', body: { type: 'drag', x1: 50, y1: 300, x2: 260, y2: 300 } });
-  assert.ok(mock.actions.some(a => a.op === 'tap' && a.x === 120));
+  assert.ok(mock.actions.some(a => a.op === 'click' && a.x === 120));
   assert.ok(mock.actions.some(a => a.op === 'insertText' && a.text === '13800138000'));
   assert.ok(mock.actions.some(a => a.op === 'down'));
 

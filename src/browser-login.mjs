@@ -41,8 +41,9 @@ const PLATFORM_CONFIG = {
     loginUrl: 'https://mobile.yangkeduo.com/orders.html',
     viewport: { width: 390, height: 580 },
     userAgent: ANDROID_MOBILE_UA,
-    isMobile: true,
-    deviceScaleFactor: 2,
+    isMobile: false,
+    useDomClick: true,
+    deviceScaleFactor: 1,
     autoTapText: '手机登录',
     cookieUrls: ['https://mobile.yangkeduo.com', 'https://yangkeduo.com', 'https://m.pinduoduo.net'],
     allowedHosts: /(?:^|\.)(?:yangkeduo\.com|pinduoduo\.com|pinduoduo\.net)$/i,
@@ -192,33 +193,59 @@ export function createBrowserLoginManager({ store, jobs, fixture = false, now = 
   }
 
   async function maybeAutoTap(page, textLabel) {
-    if (!textLabel || typeof page.getByText !== 'function') return;
+    if (!textLabel) return;
     try {
-      const locator = page.getByText(textLabel).first();
-      await locator.waitFor({ state: 'visible', timeout: 3500 });
-      const box = await locator.boundingBox();
-      if (box) {
-        if (page.touchscreen?.tap) await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
-        else await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-        await new Promise(resolve => setTimeout(resolve, 600));
+      if (typeof page.evaluate === 'function') {
+        for (let attempt = 0; attempt < 8; attempt++) {
+          const clicked = await page.evaluate(label => {
+            const target = document.querySelector('.phone-login')
+              || [...document.querySelectorAll('button,a,div,span')].find(el => (el.textContent || '').trim() === label);
+            if (!target) return false;
+            target.click();
+            return true;
+          }, textLabel).catch(() => false);
+          if (clicked) {
+            await new Promise(resolve => setTimeout(resolve, 500));
+            return;
+          }
+          await new Promise(resolve => setTimeout(resolve, 400));
+        }
       }
     } catch { /* Landing page may already show inputs or use a different layout. */ }
   }
 
   async function ensurePddAgreementChecked(page) {
-    if (typeof page.locator !== 'function') return;
+    if (typeof page.evaluate !== 'function') return;
     try {
-      const icon = page.locator('.agreement-icon').first();
-      if (await icon.isVisible({ timeout: 1000 })) {
-        const cls = (await icon.getAttribute('class')) || '';
-        if (!/\bchecked\b/.test(cls)) {
-          const box = await icon.boundingBox();
-          if (box && page.touchscreen?.tap) await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
-          else await icon.click();
-          await new Promise(resolve => setTimeout(resolve, 180));
-        }
-      }
+      await page.evaluate(() => {
+        const icon = document.querySelector('.agreement-icon');
+        if (icon && !icon.classList.contains('checked')) icon.click();
+      });
+      await new Promise(resolve => setTimeout(resolve, 150));
     } catch {}
+  }
+
+  async function domClickAt(page, cx, cy) {
+    if (typeof page.evaluate !== 'function') {
+      await page.mouse.click(cx, cy);
+      return;
+    }
+    await page.evaluate(([x, y]) => {
+      let el = document.elementFromPoint(x, y);
+      if (!el) return;
+      if (el.closest?.('.agreement-label') || (el.closest?.('.agreement-wrap') && !el.closest?.('a'))) {
+        el = document.querySelector('.agreement-icon') || el;
+      }
+      const field = el.closest?.('input, textarea') || ((el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? el : null);
+      if (field) {
+        field.focus();
+        field.click();
+        return;
+      }
+      const clickable = el.closest?.('button, a, label, [role="button"], .phone-login, .agreement-icon') || el;
+      if (typeof clickable.click === 'function') clickable.click();
+      else clickable.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+    }, [cx, cy]);
   }
 
   async function start(body) {
@@ -250,10 +277,10 @@ export function createBrowserLoginManager({ store, jobs, fixture = false, now = 
         locale: 'zh-CN',
         timezoneId: 'Asia/Shanghai',
       });
-      await context.addInitScript(mobile => {
+      await context.addInitScript(domMobile => {
         Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
         Object.defineProperty(navigator, 'languages', { get: () => ['zh-CN', 'zh', 'en'] });
-        if (mobile) Object.defineProperty(navigator, 'platform', { get: () => 'Linux armv8l' });
+        if (domMobile) Object.defineProperty(navigator, 'platform', { get: () => 'Linux armv8l' });
         window.chrome = window.chrome || { runtime: {} };
         const injectStyle = () => {
           if (document.getElementById('kdyzm-focus-ring')) return;
@@ -264,7 +291,7 @@ export function createBrowserLoginManager({ store, jobs, fixture = false, now = 
         };
         if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', injectStyle);
         else injectStyle();
-        if (mobile) {
+        if (domMobile) {
           document.addEventListener('click', event => {
             const target = event.target;
             if (target?.closest?.('.agreement-label')) {
@@ -273,7 +300,7 @@ export function createBrowserLoginManager({ store, jobs, fixture = false, now = 
             }
           }, true);
         }
-      }, cfg.isMobile);
+      }, Boolean(cfg.useDomClick));
       const page = await context.newPage();
       page.setDefaultTimeout(15000);
       context.on('page', async popup => {
@@ -334,15 +361,8 @@ export function createBrowserLoginManager({ store, jobs, fixture = false, now = 
     const { width, height } = cfg.viewport;
     if (kind === 'click') {
       const cx = clamp(body.x, width), cy = clamp(body.y, height);
-      if (cfg.isMobile && session.page.touchscreen?.tap) {
-        await session.page.touchscreen.tap(cx, cy);
-        if (typeof session.page.evaluate === 'function') {
-          await session.page.evaluate(([x, y]) => {
-            const el = document.elementFromPoint(x, y);
-            const field = el?.closest?.('input, textarea') || (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? el : null);
-            if (field) field.focus();
-          }, [cx, cy]).catch(() => {});
-        }
+      if (cfg.useDomClick) {
+        await domClickAt(session.page, cx, cy);
       } else {
         await session.page.mouse.click(cx, cy);
       }
@@ -351,20 +371,25 @@ export function createBrowserLoginManager({ store, jobs, fixture = false, now = 
       const phone = text(body.phone, '手机号', 20).replace(/\s+/g, '');
       if (!/^\+?\d{5,20}$/.test(phone)) fail(400, 'INVALID_PHONE', '请输入正确的手机号码');
       if (typeof session.page.locator === 'function') {
+        const covered = await session.page.evaluate(() => {
+          const inp = document.querySelector('#user-mobile');
+          if (!inp) return true;
+          const r = inp.getBoundingClientRect();
+          const top = document.elementFromPoint(r.x + 20, r.y + r.height / 2);
+          return top !== inp;
+        }).catch(() => false);
+        if (covered) await maybeAutoTap(session.page, '手机登录');
         const mobileInput = session.page.locator('#user-mobile').first();
-        if (!(await mobileInput.isVisible({ timeout: 800 }).catch(() => false))) {
-          await maybeAutoTap(session.page, '手机登录');
-        }
-        const ok = await mobileInput.waitFor({ state: 'visible', timeout: 5000 }).then(() => true, () => false);
+        const ok = await mobileInput.waitFor({ state: 'visible', timeout: 4000 }).then(() => true, () => false);
         if (!ok) fail(409, 'INPUT_NOT_FOUND', '当前画面未出现拼多多手机号输入框，请点「重新打开登录页」');
-        await mobileInput.fill(phone);
+        await mobileInput.fill(phone, { force: true });
         await ensurePddAgreementChecked(session.page);
-        const sendBtn = session.page.locator('button').filter({ hasText: /发送验证码|重新发送/ }).first();
-        const box = await sendBtn.boundingBox().catch(() => null);
-        if (box && session.page.touchscreen?.tap) await session.page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
-        else await sendBtn.click({ timeout: 3000 }).catch(() => {});
+        await session.page.evaluate(() => {
+          const btn = [...document.querySelectorAll('button')].find(b => /发送验证码|重新发送/.test(b.textContent || ''));
+          if (btn) btn.click();
+        });
       }
-      await new Promise(resolve => setTimeout(resolve, 550));
+      await new Promise(resolve => setTimeout(resolve, 650));
     } else if (kind === 'pdd-login') {
       if (session.platform !== 'pdd') fail(400, 'INVALID_PLATFORM', '仅拼多多登录会话支持此快捷操作');
       const code = text(body.code, '验证码', 20).replace(/\s+/g, '');
@@ -374,20 +399,21 @@ export function createBrowserLoginManager({ store, jobs, fixture = false, now = 
           const mobileInput = session.page.locator('#user-mobile').first();
           if (await mobileInput.isVisible({ timeout: 500 }).catch(() => false)) {
             const currentVal = await mobileInput.inputValue().catch(() => '');
-            if (currentVal !== phone) await mobileInput.fill(phone);
+            if (currentVal !== phone) await mobileInput.fill(phone, { force: true });
           }
         }
         const codeInput = session.page.locator('#input-code').first();
         const ok = await codeInput.waitFor({ state: 'visible', timeout: 4000 }).then(() => true, () => false);
         if (!ok) fail(409, 'INPUT_NOT_FOUND', '当前画面未出现拼多多验证码输入框');
-        await codeInput.fill(code);
+        await codeInput.fill(code, { force: true });
         await ensurePddAgreementChecked(session.page);
-        const submitBtn = session.page.locator('#submit-button').first();
-        const box = await submitBtn.boundingBox().catch(() => null);
-        if (box && session.page.touchscreen?.tap) await session.page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
-        else await submitBtn.click({ timeout: 3000 }).catch(() => {});
+        await session.page.evaluate(() => {
+          const btn = document.querySelector('#submit-button')
+            || [...document.querySelectorAll('button')].find(b => (b.textContent || '').trim() === '登录');
+          if (btn) btn.click();
+        });
       }
-      await new Promise(resolve => setTimeout(resolve, 750));
+      await new Promise(resolve => setTimeout(resolve, 850));
     } else if (kind === 'type') {
       const content = typeof body.text === 'string' ? body.text.slice(0, 200) : '';
       if (!content) fail(400, 'INVALID_INPUT', '请输入内容');

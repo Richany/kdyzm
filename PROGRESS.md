@@ -12,6 +12,13 @@
 - [x] **Step 4**：实现淘宝/菜鸟纯 HTTP 原生扫码、WebSocket + CDP ~20FPS 实时远程浏览器（兼容 Debian Chromium 156）、桌面书签一键同步（Bookmarklet）。
 - [x] **Step 5**：实现自适应调度器 + 分档保活、`Bark` / `Webhook`（企微/飞书/钉钉/Server酱/PushPlus）去重推送、SSE 实时广播与零构建极简 Mobile + Desktop Web UI。
 
-## 待验收
-- [ ] 全量自动化测试 + PII 安全扫描 + 本地桌面/手机 Browser QA。
-- [ ] 备份 `ark` NAS 数据并部署实机验收（确认无误后再提 PR 到 GitHub）。
+- [x] **Step 6**：全量自动化测试通过（`npm test` 16/16 全绿）、`npm audit --omit=dev --audit-level=high` 0 高危、PII 静态扫描清洁、本地桌面（`1440×900`）+ 手机（`390×844`）Browser QA 验收通过。
+- [x] **Step 7**：已在 `ark` NAS 完整备份数据后部署 `kdyzm:v2-local`（`compose.v2-local.yaml` 独立覆盖，原 `compose.yaml` 未改动）：
+  - 启动自动备份旧库并无损迁移现有 2 个账号与 9 条包裹记录，`AES-256-GCM` 密文零错误解密；
+  - 实机非破坏验证通过：淘宝/菜鸟心跳与实时包裹/身份码接口正常、纯 HTTP 淘宝/菜鸟扫码生成正常、无登录 MTOP 公共单号查询正常、容器内 Debian Chromium 156 + CDP Screencast 首帧正常；
+  - 在线浏览器只读 QA（`1440×900` & `390×844`）0 JS 错误、0 失败请求、0 横向溢出；
+  - **待用户实机体验确认后再推送 PR 至 GitHub。**
+
+## 验收与发布状态
+- [x] 自动化测试、依赖安全审计、本地 QA 与 `ark` NAS 实机验收完成。
+- [ ] 待用户确认在线效果后，推送 `rewrite/v2` 并通过 PR + CI 合并至 `main`。

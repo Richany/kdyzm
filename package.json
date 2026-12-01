@@ -1,6 +1,6 @@
 {
   "name": "pickcode-online-service",
-  "version": "3.2.8",
+  "version": "5.0.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -8,11 +8,11 @@
   },
   "scripts": {
     "start": "node src/main.mjs",
-    "fixture": "node scripts/fixture.mjs",
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
     "playwright-core": "^1.65.1",
-    "qrcode": "1.5.4"
+    "qrcode": "1.5.4",
+    "ws": "^8.23.1"
   }
 }

@@ -1,26 +1,58 @@
 # 开发进度（PROGRESS）
 
-## 项目定位
-- 仓库：`Richany/kdyzm`（公开 Fork 自 `zsdd2/kdyzm`，保留原 `LICENSE` 与原作者署名）
-- 目标：纯 Web + Docker 多账号快递聚合工作台（淘宝 / 拼多多 / 京东），无安卓依赖，内置网页交互登录。
+## 当前目标
+- 仓库：`Richany/kdyzm`（基于 `zsdd2/kdyzm` 重构重写，保留原 [LICENSE](LICENSE) 与 [licenses/](licenses/)）
+- 分支：`rewrite/v2`（同时保留 `backup/v4-patch` 作为 v4 实测采集代码快照）
 
-## 已完成
-- [x] v1（PR #1 已合并）：移除 Android/UniApp 源码与设备绑定耦合，补齐「我的包裹」纯 Web 工作台与管理 API，打通 GHCR 自动构建。
-- [x] v2（PR #2 已合并）：
-  - 认证升级：支持 `AUTH_MODE` 三模式（默认 `readonly` 看包裹免登改配置需登 / `none` 纯内网全免登 / `full` 全站登录）；标准用户名+密码表单原生适配 iOS 钥匙链；30 天持久化 `HttpOnly` HMAC 签名 Cookie 会话（刷新与重启容器不掉线，改密码自动失效旧会话）。
-  - 网页交互登录：新增 `src/browser-login.mjs` + `public/browser-login.js`，基于 `playwright-core` + Debian Chromium（支持 amd64/arm64）实现淘宝 / 拼多多 / 京东远程官方登录页交互（点击、输手机号验证码、滑块拖拽、扫码），登录成功自动抓取加密入库并立即释放浏览器内存。
-  - 容器与测试：更新 `Dockerfile`（集成 `chromium` + `fonts-wqy-zenhei`）、`compose.yaml`（`shm_size: 256m` + `AUTH_MODE=readonly`）、`scripts/docker-smoke.mjs` 及 `test/browser-login-and-auth.test.mjs`。
-- [x] v3（PR #3 已合并）：
-  - 根治网页登录限流报错：为 `/v1/admin/browser-login/*` 拆分独立高频限流器（1200 次/分钟），且 `/input` 响应直接附带最新画面帧，彻底解决拼多多点击/轮询触发 `429 请求过于频繁` 的问题。
-  - 拼多多移动端深度适配：切换 `mobile.yangkeduo.com/orders.html` + Android Mobile UA + `390×580` 视口 + `touchscreen.tap` 真触控点击 + 启动自动点开「手机登录」，实测 1400×900 视口零裁剪且可直接输入手机号激活「发送验证码」。
-  - 淘宝与京东宽屏适配与缩放：切换 `1080×720` 桌面完整视口 + 自适应宽弹窗（`960px`）+ `适应窗口 / 125% / 150%` 缩放与直接键盘打字，实测淘宝/京东二维码与短信登录完整无裁切、零控制台与 CSP 报错。
-  - 清理前端冗余入口：移除 Web 界面中全部 Chrome 插件远程 Cookie 同步按钮与弹窗。
-- [x] v3.1（PR #4 已合并）：
-  - 拼多多交互全面升级：前端新增输入队列与连打合并（彻底杜绝键盘输入/点击丢失），远程页面注入聚焦蓝色高亮与「同意」文字点击穿透至 `.agreement-icon`，并在弹窗下方提供拼多多原生手机号+验证码快捷登录区（自动勾选协议并支持 iOS 短信验证码填充），同时保留画面拖拽滑块与直接点击。
-  - 登录表单不再预填用户名：移除 `#login-username` / `#setup-username` 默认 `value="admin"` 与自动回填，未登录时 `/v1/web/session` 不再返回用户名，用户名与密码均完全留空由用户亲自输入。
-- [x] v3.2（分支 `fix/pdd-chromium156-dom-click`）：
-  - 根治 Debian Bookworm Chromium 156 容器内拼多多点击永久卡死问题：移除 `page.touchscreen.tap()`（在 Chromium 156 下会永久挂起 CDP），拼多多改用 DOM 原生 `.focus()` / `.click()` + `fill({ force: true })`，绕开 Chromium 156 触控死锁与拼多多吞 `mouse.click()`，已在 `ark` 实机容器端到端验证通过（点击+输入+勾同意 <1s、发验证码正常触发）。
-  - 将 `#bl-status` 状态提示移至远程画面正上方，异常信息不再被挤到弹窗底部折行外。
+## v2 纯净重写已完成
+- [x] **Step 0**：快照 v4 代码至 `backup/v4-patch`，基于 `main` 创建 `rewrite/v2`，移除旧版 `cookie-extension` / Android 耦合遗留，引入 `ws`（`npm audit` 0 高危漏洞）。
+- [x] **Step 1**：新建 `src/core/` 纯领域核心层（零 I/O，全单元测试）：模型清洗、快递归一化、跨平台与打码单号去重合并引擎、只进不退状态机、纯本地取件短信解析、分档保活决策与驿站别名归一化。
+- [x] **Step 2**：新建 `src/store/`：100% 兼容 `service-config.json` 与 `AES-256-GCM` 密文，启动自动备份旧库并执行 `v1 -> v2` 无损迁移（账号密文、包裹、已取状态零丢失），支持 JSON 备份导出/导入。
+- [x] **Step 3**：移植并重构 6 平台采集与保活（菜鸟/丰巢/小米STS自动续期/淘宝/京东双探/拼多多持久化Profile）、3 平台取件身份码（菜鸟/拼多多/京东）、免费 MTOP 单号查轨迹。
+- [x] **Step 4**：实现淘宝/菜鸟纯 HTTP 原生扫码、WebSocket + CDP ~20FPS 实时远程浏览器（兼容 Debian Chromium 156）、桌面书签一键同步（Bookmarklet）。
+- [x] **Step 5**：实现自适应调度器 + 分档保活、`Bark` / `Webhook`（企微/飞书/钉钉/Server酱/PushPlus）去重推送、SSE 实时广播与零构建极简 Mobile + Desktop Web UI。
 
-## 下一步
-- [ ] 待 PR #5 云端 CI 验绿后合并，并监测 `main` 分支双架构镜像（`amd64` / `arm64`）发布完成，确保 GitHub 与 `ark` 本地镜像完全一致。
+- [x] **Step 6**：全量自动化测试通过（`npm test` 16/16 全绿）、`npm audit --omit=dev --audit-level=high` 0 高危、PII 静态扫描清洁、本地桌面（`1440×900`）+ 手机（`390×844`）Browser QA 验收通过。
+- [x] **Step 7**：已在内网 NAS 完整备份数据后部署 `kdyzm:v2-local`（独立测试覆盖，原 `compose.yaml` 未改动）：
+  - 启动自动备份旧库并无损迁移现有账号与包裹记录，`AES-256-GCM` 密文零错误解密；
+  - 实机非破坏验证通过：淘宝/菜鸟心跳与实时包裹/身份码接口正常、纯 HTTP 淘宝/菜鸟扫码生成正常、无登录 MTOP 公共单号查询正常、容器内 Debian Chromium 156 + CDP Screencast 首帧正常；
+  - 在线浏览器只读 QA（`1440×900` & `390×844`）0 JS 错误、0 失败请求、0 横向溢出；
+  - **已进入发布流程：推送 `rewrite/v2` 并通过 PR + CI 合并至 `main`。**
+
+- [x] **Step 8（v5.0.0 升级 + 全量 Bug 审计修复与验收）**：
+  - 按用户要求将应用版本统一由 `4.0.0` 升级至 **`5.0.0`**（`package.json`、`package-lock.json`、`Dockerfile`、`server.mjs`、Web UI 默认版本及单测/烟测）。
+  - 全量审计并修复后端/安全/CI/前端 Bug：
+    1. 身份码接口与缓存剥离 `refreshedCookie`（仅落库旋转，不返回响应体）；
+    2. 通知渠道存储时强制校验 URL（拦截云元数据内网地址），列表摘要自动脱敏掩码；
+    3. 静态资源目录边界使用 `sep` 前缀严格校验；`logout` 同步注销内存 Bearer Token；
+    4. 修复 `scheduler.tick()` 在 `nextSyncAt === 0` 或失败退避期内的触发判断；
+    5. 删除账号时清理对应持久化浏览器 Profile，远程浏览器启动失败与竞态关闭时兜底销毁进程；
+    6. 修复书签同步口令在校验 Cookie 失败前被提前作废问题，并支持定向更新既有 `accountId`；
+    7. 修复备份导入跨 ID 合并包裹时的 `picked` 状态保留；
+    8. 修复 `scripts/docker-smoke.mjs` 测试账号 Cookie 格式，并在内网 NAS 实机容器环境下跑通 `managed` + `legacy` 双模式 CI 烟测；
+    9. 前端修复搜索框输入失焦、`待处理`/`已取归档` 计数一致性、HTTP 内网环境下剪贴板降级复制、身份码标签切换竞态、SSE 触发设置页重置、远程浏览器弹窗竞态与快捷键拦截等体验问题。
+  - 回归验证：`npm test` **18/18 全绿**、`npm audit --omit=dev --audit-level=high` 0 高危、CI 容器烟测全过、内网部署环境（`kdyzm:v5-local`）在线桌面与手机端浏览器只读 QA 5/5 全过、0 报错、0 横向溢出。
+- [x] **Step 9（远程浏览器 CDN 放行与拼多多登录修复）**：
+  - 根因：`src/auth/ws-screencast.mjs` 的 `page.route('**/*', ...)` 对所有子资源套用了页面主域名白名单，误拦截了拼多多 `static.pddpic.com` / `funimg.pddpic.com`（及京东 `360buyimg.com`、淘宝 `alicdn.com`、小米 `mi-img.com`）等官方静态 CDN，导致页面报“网络异常，切换网络重试”；同时补齐了反自动化特征注入、过期持久化 Profile 清理旧 Cookie 及弹窗重定向逻辑。
+  - 改动：`src/auth/ws-screencast.mjs` 导出并启用 `isPrivateOrLocalHost` 与 `shouldAllowBrowserRequest`（仅对主文档导航限制 `allowedHosts`，子资源放行公网 HTTPS CDN 并继续拦截内网/回环/元数据/非 HTTPS 的 SSRF 目标）；`test/api-and-auth.test.mjs` 新增对应回归单测。
+  - 验证：`npm test` **19/19 全绿**；重新构建并部署 `kdyzm:v5-local` 至内网 NAS，容器内实测 WS 二进制截图帧（3 帧）与拼多多/京东/淘宝登录页均正常渲染（拼多多已正常显示“手机登录 / 发送验证码 / 同意服务协议与隐私政策”，不再出现“网络异常”）。
+- [x] **Step 10（拼多多 40001 误判掉线、轨迹参数及 Profile 锁释放顺序修复）**：
+  - 根因：`src/providers/pdd.mjs` 的 `fetchPddStationTrack` 漏传拼多多轨迹接口必需的 `query_type: 1` 与 `source_type` 参数，且降级路径误写为 `/api/express_trackbox/shipping/track`（正确为 `/api/express/shipping/track`）；同时 `checkPddErrorCode` 把 `HTTP 200` + `error_code: "40001"`（“查询的轨迹信息不存在”）一刀切判成 `ACCOUNT_EXPIRED`，导致刚登录成功并已拉到驿站清单的账号瞬间被标成掉线；此外 `src/auth/ws-screencast.mjs` 的 `finalizeLogin` 在未关闭 Chromium 释放持久化 Profile 锁前即触发 `onAccountSaved` 同步，存在 `SingletonLock` 竞争风险。
+  - 改动：`src/providers/pdd.mjs` 补齐 `query_type: 1` / `source_type`、`shipping.traces` 兼容与正确降级路径，并仅对非“轨迹不存在”业务提示的 `40001` 判定失效；`src/auth/ws-screencast.mjs` 改为在关闭 `cdp` 与浏览器上下文后再调用 `onAccountSaved`；`test/providers.test.mjs` 新增回归测试。
+  - 验证：`npm test` **20/20 全绿**；重新构建并部署 `kdyzm:v5-local` 至内网 NAS，使用库内已保存凭证在容器内只读实测 `collectPddStation`，返回 `ok: true`、`parcelCount: 1`、`traceCount: 15`、`warnings: []`。
+- [x] **Step 11（京东扫码 `http://passport.jd.com/relay/loginRelay` 中转放行修复）**：
+  - 根因：京东扫码/短信登录确认后会经由 `http://passport.jd.com/relay/loginRelay`（纯 `http:` 协议）中转回跳；`src/auth/ws-screencast.mjs` 的 `shouldAllowBrowserRequest` 此前仅允许 `https:`，把该官方中转页拦截并导致 Chromium 显示 `ERR_FAILED`。
+  - 改动：`src/auth/ws-screencast.mjs` 放行公网 `http:`/`https:` 请求（仍严格拦截回环、内网、云元数据 IP 及非 HTTP(S) 协议，并将 `jd.allowedHosts` 扩展至 `jdpay.com` / `jd.hk`）；`test/api-and-auth.test.mjs` 新增对应单测。
+  - 验证：`npm test` **20/20 全绿**；重建并部署 `kdyzm:v5-local` 至内网 NAS，容器内实测 `http://passport.jd.com/relay/loginRelay` 不再被拦截并成功跳转（`HTTP 200`）。
+- [x] **Step 12（小米快递聚合 `AES-128-CBC` 加解密、请求头与字段映射修复）**：
+  - 根因：小米接口 `verca.xpa.assistant.miui.com` 仅 URL 路径使用 `AES-128-ECB`，POST Body 与响应 `data` 使用的是 `AES-128-CBC`（IV `0102030405060708`），且 `miPost` 误用 `Content-Type: text/plain; charset=utf-8`（引发 `HTTP 500`）并对 `serviceToken` 做了 URL 编码；同时 `wrapSignal` 缺失合法设备信号导致 `MISMATCH_PARAM`，且 `collectMi` 漏映射 `name` / `details` / `state` / `stateNum`。
+  - 改动：`src/providers/mi.mjs` 新增 `miAesCbcEncrypt` / `miAesCbcDecrypt` 修复 Body 与响应 `data` 加解密，改用 `application/json` 与原始 Cookie，补齐 HyperOS/MIUI 信号与 `expressList` 字段兼容；`test/providers.test.mjs` 新增回归测试。
+  - 验证：`npm test` **21/21 全绿**；重建并部署 `kdyzm:v5-local` 至内网 NAS，容器内只读实测 `collectMi` 返回 `ok: true`、`parcelCount: 8`（`arrived: 1, transit: 2, signed: 5`）、`hasCarriers: 8`、`traceTotal: 29`、`warnings: []`。
+- [x] **Step 13（丰巢短信登录分片公钥、接口协议与微服务成功码修复）**：
+  - 根因：丰巢 `/v1/account/secureCheckMobile` 返回 `code: 150100000, msg: "操作成功"`，携带分片公钥 `key1..key5` + `keyOrder` 与 `clientIp`（而非整段 `pubKey` / `ip`）；同时 `FENGCHAO_OP_CODE`、`type: '11'`、Android UA 及 POST query 传参均与真实协议不符，导致误报「丰巢手机号校验失败：操作成功」；此外待取查询接口返回 9 位业务成功码 `030100000`。
+  - 改动：`src/providers/fengchao.mjs` 按 `keyOrder` 拼接分片公钥并读取 `clientIp`、`needSliderCode`，同步修正 `FENGCHAO_OP_CODE`、Android `User-Agent` 及 URL query 传参，并在 `isFcSuccess` 兼容 `/^\d{2}0100000$/` 成功码；`test/providers.test.mjs` 更新分片公钥、签名参数与 `030100000` 返回单测。
+  - 验证：`npm test` **21/21 全绿**；重建并部署 `kdyzm:v5-local` 至内网 NAS，实机完成 6 大平台（菜鸟/丰巢/小米快递聚合/淘宝/京东/拼多多）全链路登录与同步验证，全部显示正常。
+
+## 验收与发布状态
+- [x] 自动化测试（21/21）、依赖安全审计、CI 容器烟测、内网 NAS v5.0.0 六大平台全链路实机与浏览器验收全部完成。
+- [x] 推送 `rewrite/v2` 至 `origin` 并通过 PR + GitHub Actions CI 合并至 `main`，发布正式 `ghcr.io/richany/kdyzm:latest` 镜像。

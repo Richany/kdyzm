@@ -44,7 +44,7 @@ export const BROWSER_LOGIN_PLATFORMS = {
     viewport: { width: 1080, height: 720 },
     userAgent: DESKTOP_UA,
     cookieUrls: ['https://jd.com', 'https://order.jd.com', 'https://api.m.jd.com', 'https://details.jd.com'],
-    allowedHosts: /(?:^|\.)(?:jd\.com|360buy\.com)$/i,
+    allowedHosts: /(?:^|\.)(?:jd\.com|360buy\.com|jdpay\.com|jd\.hk)$/i,
     shortcuts: [
       { label: '扫码 / 短信登录', url: 'https://passport.jd.com/new/login.aspx?ReturnUrl=https%3A%2F%2Forder.jd.com%2Fcenter%2Flist.action' },
       { label: '我的订单', url: 'https://order.jd.com/center/list.action' },
@@ -110,7 +110,7 @@ export function shouldAllowBrowserRequest(rawUrl, { isMainFrameNavigation = fals
   }
   try {
     const u = new URL(url);
-    if (u.protocol !== 'https:') return false;
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
     if (isPrivateOrLocalHost(u.hostname)) return false;
     if (isMainFrameNavigation) {
       return Boolean(allowedHosts && allowedHosts.test(u.hostname));

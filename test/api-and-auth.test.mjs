@@ -287,9 +287,18 @@ test('GET /v1/identity-codes/cainiao strips refreshedCookie while persisting rot
 
 test('shouldAllowBrowserRequest allows platform CDNs while blocking SSRF and third-party navigations', () => {
   const pddHosts = BROWSER_LOGIN_PLATFORMS.pdd.allowedHosts;
+  const jdHosts = BROWSER_LOGIN_PLATFORMS.jd.allowedHosts;
 
-  // Main-frame navigation: official allowed, unrelated blocked
+  // Main-frame navigation: official allowed (including JD http relay), unrelated blocked
   assert.equal(shouldAllowBrowserRequest('https://mobile.yangkeduo.com/login.html', { isMainFrameNavigation: true, allowedHosts: pddHosts }), true);
+  assert.equal(
+    shouldAllowBrowserRequest('http://passport.jd.com/relay/loginRelay?rurl=%2F%2Faq.jd.com%2Fcertified%2Findex', {
+      isMainFrameNavigation: true,
+      allowedHosts: jdHosts,
+    }),
+    true,
+  );
+  assert.equal(shouldAllowBrowserRequest('http://example.com/', { isMainFrameNavigation: true, allowedHosts: jdHosts }), false);
   assert.equal(shouldAllowBrowserRequest('https://example.com/', { isMainFrameNavigation: true, allowedHosts: pddHosts }), false);
 
   // Subresources (scripts/styles/images/fonts): public HTTPS CDN allowed, private/local/non-HTTPS blocked
@@ -297,6 +306,7 @@ test('shouldAllowBrowserRequest allows platform CDNs while blocking SSRF and thi
   assert.equal(shouldAllowBrowserRequest('https://funimg.pddpic.com/spinner.png', { isMainFrameNavigation: false, allowedHosts: pddHosts }), true);
   assert.equal(shouldAllowBrowserRequest('data:image/png;base64,abc', { isMainFrameNavigation: false, allowedHosts: pddHosts }), true);
   assert.equal(shouldAllowBrowserRequest('http://127.0.0.1:8787/api', { isMainFrameNavigation: false, allowedHosts: pddHosts }), false);
+  assert.equal(shouldAllowBrowserRequest('http://192.168.6.6/secret', { isMainFrameNavigation: false, allowedHosts: jdHosts }), false);
   assert.equal(shouldAllowBrowserRequest('https://192.168.6.6/secret', { isMainFrameNavigation: false, allowedHosts: pddHosts }), false);
   assert.equal(shouldAllowBrowserRequest('https://169.254.169.254/latest', { isMainFrameNavigation: false, allowedHosts: pddHosts }), false);
   assert.equal(shouldAllowBrowserRequest('file:///etc/passwd', { isMainFrameNavigation: false, allowedHosts: pddHosts }), false);

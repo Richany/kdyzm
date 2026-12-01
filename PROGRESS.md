@@ -40,6 +40,10 @@
   - 根因：`src/providers/pdd.mjs` 的 `fetchPddStationTrack` 漏传拼多多轨迹接口必需的 `query_type: 1` 与 `source_type` 参数，且降级路径误写为 `/api/express_trackbox/shipping/track`（正确为 `/api/express/shipping/track`）；同时 `checkPddErrorCode` 把 `HTTP 200` + `error_code: "40001"`（“查询的轨迹信息不存在”）一刀切判成 `ACCOUNT_EXPIRED`，导致刚登录成功并已拉到驿站清单的账号瞬间被标成掉线；此外 `src/auth/ws-screencast.mjs` 的 `finalizeLogin` 在未关闭 Chromium 释放持久化 Profile 锁前即触发 `onAccountSaved` 同步，存在 `SingletonLock` 竞争风险。
   - 改动：`src/providers/pdd.mjs` 补齐 `query_type: 1` / `source_type`、`shipping.traces` 兼容与正确降级路径，并仅对非“轨迹不存在”业务提示的 `40001` 判定失效；`src/auth/ws-screencast.mjs` 改为在关闭 `cdp` 与浏览器上下文后再调用 `onAccountSaved`；`test/providers.test.mjs` 新增回归测试。
   - 验证：`npm test` **20/20 全绿**；重新构建并部署 `kdyzm:v5-local` 至 `ark`（`compose.v5-local.yaml`），使用库内已保存凭证在容器内只读实测 `collectPddStation`，返回 `ok: true`、`parcelCount: 1`、`traceCount: 15`、`warnings: []`。
+- [x] **Step 11（京东扫码 `http://passport.jd.com/relay/loginRelay` 中转放行修复）**：
+  - 根因：京东扫码/短信登录确认后会经由 `http://passport.jd.com/relay/loginRelay`（纯 `http:` 协议）中转回跳；`src/auth/ws-screencast.mjs` 的 `shouldAllowBrowserRequest` 此前仅允许 `https:`，把该官方中转页拦截并导致 Chromium 显示 `ERR_FAILED`。
+  - 改动：`src/auth/ws-screencast.mjs` 放行公网 `http:`/`https:` 请求（仍严格拦截回环、内网、云元数据 IP 及非 HTTP(S) 协议，并将 `jd.allowedHosts` 扩展至 `jdpay.com` / `jd.hk`）；`test/api-and-auth.test.mjs` 新增对应单测。
+  - 验证：`npm test` **20/20 全绿**；重建并部署 `kdyzm:v5-local` 至 `ark`，容器内实测 `http://passport.jd.com/relay/loginRelay` 不再被拦截并成功跳转（`HTTP 200`）。
 
 ## 验收与发布状态
 - [x] 自动化测试（20/20）、依赖安全审计、CI 容器烟测、`ark` NAS v5.0.0 实机与浏览器验收全部完成。

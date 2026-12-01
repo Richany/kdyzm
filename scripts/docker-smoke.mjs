@@ -43,7 +43,7 @@ function savedState(container, accountId, password) {
   return JSON.parse(docker(['exec', container, 'node', '--input-type=module', '-e', `
     import { readFileSync, statSync } from 'node:fs';
     import { createHash } from 'node:crypto';
-    import { Store } from './src/store.mjs';
+    import { Store } from './src/store/db.mjs';
     const raw = readFileSync('/data/service-config.json', 'utf8');
     const config = JSON.parse(raw);
     const store = new Store({filename:'/data/pickcode.db', key:Buffer.from(config.encryptionKey, 'hex')});
@@ -56,8 +56,8 @@ function savedState(container, accountId, password) {
 }
 async function verifyWebOnlySurface(base, cookie, readonlyMode) {
   assert.equal((await fetch(`${base}/`, { signal: AbortSignal.timeout(10000) })).status, 200);
-  assert.equal((await fetch(`${base}/parcels-web.js`, { signal: AbortSignal.timeout(10000) })).status, 200);
-  assert.equal((await fetch(`${base}/browser-login.js`, { signal: AbortSignal.timeout(10000) })).status, 200);
+  assert.equal((await fetch(`${base}/app.js`, { signal: AbortSignal.timeout(10000) })).status, 200);
+  assert.equal((await fetch(`${base}/styles.css`, { signal: AbortSignal.timeout(10000) })).status, 200);
   assert.equal((await fetch(`${base}/app-updates/app-update.json`, { signal: AbortSignal.timeout(10000) })).status, 404);
   await request(base, '/v1/pairing-codes', 404, { method: 'POST', cookie, body: { accountIds: [] } });
   await request(base, '/v1/admin/devices', 404, { cookie });

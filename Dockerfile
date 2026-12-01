@@ -12,7 +12,6 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY src ./src
-COPY scripts/confirm-shipment-replacement.mjs ./scripts/confirm-shipment-replacement.mjs
 COPY public ./public
 COPY licenses ./licenses
 COPY LICENSE ./LICENSE

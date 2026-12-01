@@ -1,228 +1,54 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>取件助手 · Web 快递工作台</title><link rel="stylesheet" href="/admin.css"><link rel="stylesheet" href="/station-admin.css"><link rel="stylesheet" href="/parcels-web.css"><link rel="stylesheet" href="/browser-login.css"></head><body>
-<div id="notice" role="status" aria-live="polite"></div><div id="auth-shell"><div class="auth-brand"><span class="mark">▱</span>取件助手 <small>__SERVER_VERSION__ · Web</small></div>    <section id="loading-panel" aria-busy="true"><h2>正在检查服务</h2><p id="loading-message" class="hint">正在读取初始化状态…</p><button id="retry-setup" class="secondary" hidden>重新连接</button></section>
-    <section id="setup-panel" hidden><h2>首次使用设置</h2>
-      <p class="hint" id="setup-code-hint">请从服务的容器日志中获取一次性初始化码。初始化后可使用用户名与密码登录管理后台（支持浏览器与 iOS 钥匙链自动保存）。</p>
-      <form id="setup-form" method="post" action="/v1/setup">
-        <label>初始化码<input id="setup-code" type="password" autocomplete="off" required maxlength="256" aria-describedby="setup-code-hint"></label>
-        <label>管理员用户名<input id="setup-username" name="username" type="text" autocomplete="username" placeholder="请设置管理员用户名" required maxlength="64"></label>
-        <div class="row"><label>管理员密码<input id="setup-password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128" aria-describedby="password-hint"></label><label>确认密码<input id="setup-confirm" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></label></div>
-        <p id="password-hint" class="hint">密码长度为 12–128 个字符，请妥善保存。</p>
-        <label>HTTPS 服务地址（可选，可留空）<input id="setup-base-url" type="url" autocomplete="url" placeholder="https://pickcode.example.com" aria-describedby="setup-url-hint"></label>
-        <p id="setup-url-hint" class="hint">纯内网使用请直接留空即可。</p>
-        <div class="actions"><button>完成初始化</button><button id="setup-back-parcels" type="button" class="secondary" hidden>返回看包裹</button></div>
-      </form>
-    </section>
-    <section id="login-panel" hidden><h2>管理员登录</h2><form id="login-form" method="post" action="/v1/admin/login"><label id="login-username-row"><span>用户名</span><input id="login-username" name="username" type="text" autocomplete="username" placeholder="请输入管理员用户名" required maxlength="64"></label><label><span id="login-label">管理员密码</span><input id="admin-token" name="password" type="password" autocomplete="current-password" required aria-describedby="login-hint"></label><div class="actions"><button>登录管理后台</button><button id="login-back-parcels" type="button" class="secondary" hidden>返回看包裹</button></div></form><p id="login-hint" class="hint">登录成功后 30 天内免重登，刷新网页或重启容器不会掉线，支持 iOS 钥匙链与浏览器密码自动填充。</p></section>
-</div>
-<div id="workspace" hidden><div class="shell"><aside class="sidebar"><div class="brand"><span class="mark">▱</span><span>取件助手<small>WEB PARCEL CONSOLE</small></span></div><p class="nav-label">工作空间</p><button class="nav active" id="nav-parcels" data-page="parcels">📦　我的包裹</button><button class="nav" id="nav-accounts" data-page="accounts">▣　账号管理</button><button class="nav" id="nav-settings" data-page="settings">⚙　服务设置</button><div class="side-footer"><span class="avatar" id="side-avatar">管</span><div><span id="side-role-name">管理员</span><p class="hint" id="side-role-desc">Web 工作台</p></div><button id="side-login" class="textbtn" hidden>登录</button><button id="logout" class="textbtn" hidden>退出</button></div></aside>
-<main class="main"><header class="topbar"><span>工作空间　/　<b id="breadcrumb">我的包裹</b></span><span>取件助手 __SERVER_VERSION__</span></header><div class="content"><p id="fixture-notice" class="fixture" hidden>本机联调 · 全部为模拟包裹，未连接真实平台</p>
-<div id="page-parcels">
-  <div class="heading">
-    <div><p class="eyebrow">MULTI-ACCOUNT PARCELS</p><h1>我的包裹</h1><p class="subtitle">聚合淘宝、拼多多、京东全部账号快递，一眼定位包裹归属与取件码。</p></div>
-    <div class="actions"><button id="parcels-reload" type="button" class="secondary">刷新列表</button><button id="parcels-sync-all" type="button">立即采集全部账号</button></div>
-  </div>
-  <div class="parcels-metrics">
-    <button type="button" class="parcel-metric pickup" id="parcels-card-metric-pickup"><span>待取件 / 待确认</span><strong id="parcels-metric-pickup">0</strong></button>
-    <button type="button" class="parcel-metric transit" id="parcels-card-metric-transit"><span>在途 / 派送中</span><strong id="parcels-metric-transit">0</strong></button>
-    <button type="button" class="parcel-metric awaiting" id="parcels-card-metric-awaiting"><span>待发货 / 出库中</span><strong id="parcels-metric-awaiting">0</strong></button>
-    <button type="button" class="parcel-metric" id="parcels-card-metric-picked"><span>已取件 / 已完成</span><strong id="parcels-metric-picked">0</strong></button>
-  </div>
-  <div class="parcels-toolbar">
-    <label class="parcels-search"><input id="parcels-search-input" type="search" placeholder="搜索商品名、取件码、运单号、驿站或账号名…" aria-label="搜索包裹"></label>
-    <label class="parcels-select"><select id="parcels-family-filter" aria-label="按角色筛选"><option value="">全部角色</option></select></label>
-    <label class="parcels-select"><select id="parcels-platform-filter" aria-label="按平台筛选"><option value="">全部平台</option><option value="taobao">淘宝</option><option value="pdd">拼多多</option><option value="jd">京东</option></select></label>
-    <label class="parcels-select"><select id="parcels-account-filter" aria-label="按账号筛选"><option value="">全部账号</option></select></label>
-  </div>
-  <div class="parcels-tabs" id="parcels-tabs" role="tablist" aria-label="包裹状态筛选">
-    <button type="button" class="parcels-tab active" data-tab="active">进行中 <b>0</b></button>
-    <button type="button" class="parcels-tab" data-tab="pickup">待取件 <b>0</b></button>
-    <button type="button" class="parcels-tab" data-tab="transit">在途 <b>0</b></button>
-    <button type="button" class="parcels-tab" data-tab="awaiting">待发货 <b>0</b></button>
-    <button type="button" class="parcels-tab" data-tab="picked">已取件 <b>0</b></button>
-    <button type="button" class="parcels-tab" data-tab="all">全部 <b>0</b></button>
-    <button type="button" class="parcels-tab" data-tab="hidden">已隐藏 <b>0</b></button>
-  </div>
-  <p id="parcels-summary" class="parcel-status-bar"></p>
-  <div id="parcels-list"></div>
-</div>
-<div id="page-accounts" hidden><div class="heading"><div><p class="eyebrow">ACCOUNT WORKSPACE</p><h1>账号管理</h1><p class="subtitle">按角色分组管理你的多个淘宝、拼多多、京东账号，支持网页直接扫码/手机号验证登录。</p></div><div class="actions"><button id="browser-login-add" type="button">🌐 网页登录添加账号</button><button id="new-family" class="secondary">＋ 新增角色</button></div></div>
-<div class="metrics"><div class="metric"><span>角色分组</span><p id="metric-families">0</p></div><div class="metric"><span>平台账号</span><p id="metric-accounts">0</p></div><div class="metric"><span>最近采集成功</span><p id="metric-connected">0</p></div><div class="metric warn"><span>需要处理</span><p id="metric-attention">0</p></div></div>
-<div class="workbench"><aside class="people"><div class="people-head">角色分组</div><label class="search"><input id="family-search" placeholder="搜索角色" aria-label="搜索角色"></label><div id="families"></div></aside><section class="accounts-panel"><div class="panel-head"><div class="panel-title"><span class="avatar" id="family-avatar">人</span><div><h2 id="family-title">待归属</h2><p id="family-description" class="hint"></p></div></div><div class="actions"><button id="new-account" class="secondary">＋ 手动贴 Cookie</button><button id="rename-family" class="textbtn" aria-label="重命名角色">⋯</button></div></div><div class="filter-tabs"><button id="filter-all" class="active textbtn">全部账号</button><button id="filter-attention" class="textbtn">需要处理</button><button id="refresh" class="textbtn">刷新状态</button></div><div class="account-head"><span>平台账号</span><span>登录与采集状态</span><span>最近成功采集</span><span>操作</span></div><div id="accounts"></div><p class="account-note hint">账号 Cookie 经 AES 加密保存在本机数据卷中，不会明文回显或外传。</p></section></div></div>
-<div id="page-settings" hidden><div class="heading"><div><p class="eyebrow">SERVICE SETTINGS</p><h1 id="settings-page-title">服务设置</h1></div></div>
-      <nav class="settings-tabs admin-settings-tabs" aria-label="服务设置"><button id="basic-settings-tab" class="active" type="button">基础设置</button><button id="station-settings-tab" type="button">站点管理</button><button id="logistics-settings-tab" type="button">物流识别规则</button><button id="pickup-completion-settings-tab" type="button">取件自动监测</button></nav>
-      <div id="settings-basic-view"><section><h2>服务设置</h2><p id="configuration-hint" class="hint"></p><p>当前服务地址：<span id="configured-base-url"></span></p><p>认证模式：<span id="configured-auth-mode"></span></p>
-        <div id="managed-settings" hidden>
-          <form id="settings-form"><label>HTTPS 服务地址（可选，内网可留空）<input id="settings-base-url" type="url" autocomplete="url" placeholder="https://pickcode.example.com" aria-describedby="settings-url-hint"></label><p id="settings-url-hint" class="hint">仅当配置公网反向代理 HTTPS 域名时按需填写；纯内网查快递与网页登录均无需填写。</p><button>保存地址</button></form>
-          <form id="password-form"><h3>修改管理员密码</h3><label>当前密码<input id="current-password" type="password" autocomplete="current-password" required></label><div class="row"><label>新密码<input id="new-password" type="password" autocomplete="new-password" required minlength="12" maxlength="128" aria-describedby="change-password-hint"></label><label>确认新密码<input id="confirm-password" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></label></div><p id="change-password-hint" class="hint">新密码为 12–128 个字符。修改后其他浏览器的登录会话会立即失效。</p><button>修改密码</button></form>
-        </div>
-        <details id="diagnostic-panel" class="ai-settings" open><summary>只读诊断 API</summary><div class="settings-body">
-          <p id="diagnostic-help" class="hint">凭据可读取所有账号的诊断数据，仅限只读；不自动过期，撤销后立即失效。创建和撤销需管理员登录，脚本调用独立于网页登录，不支持匿名访问。</p>
-          <p class="hint">调用 <code>GET /v1/diagnostics/status</code> 时，在请求头中设置 <code>Authorization: Bearer &lt;凭据&gt;</code>。</p>
-          <form id="diagnostic-token-form" method="post" action="/v1/admin/diagnostic-tokens"><label>凭据名称<input id="diagnostic-name" name="name" required maxlength="80" autocomplete="off" placeholder="例如：每日诊断脚本" aria-describedby="diagnostic-help"></label><div class="actions"><button type="submit">创建只读凭据</button><button id="diagnostic-reload" class="secondary" type="button">刷新凭据</button></div></form>
-          <div id="diagnostic-token-result" hidden><label>新凭据（仅显示一次）<textarea id="diagnostic-token" rows="2" readonly autocomplete="off" spellcheck="false" aria-describedby="diagnostic-token-help"></textarea></label><p id="diagnostic-token-help" class="hint">请立即保存到脚本使用的安全位置。刷新页面、退出登录或隐藏后无法再次查看；遗失时请撤销并重新创建。</p><button id="diagnostic-token-hide" class="secondary" type="button">已保存，隐藏凭据</button></div>
-          <p id="diagnostic-status" class="hint" role="status" aria-live="polite">尚未读取诊断凭据。</p><div id="diagnostic-credentials"></div>
-        </div></details>
-      </section></div>
-      <div id="pickup-completion-settings-view" hidden>
-        <div class="station-heading"><div><h2>取件自动监测</h2><p class="subtitle">监测多种取件关键词，确认本人签收或用户已领取后自动完成。</p></div><button id="pickup-completion-reload" class="secondary" type="button">刷新记录</button></div>
-        <section class="station-detail"><form id="pickup-completion-form" class="detail-body">
-          <div class="setting-row"><label for="pickup-completion-enabled">开启自动监测<small id="pickup-completion-help">默认开启；仅明确本人领取才自动完成。代收、门口投递、泛签收和交易完成不计入，手动撤销优先。</small></label><input id="pickup-completion-enabled" type="checkbox" checked disabled aria-describedby="pickup-completion-help"></div>
-          <div class="setting-row"><label for="pickup-completion-ai-enabled">AI 自动追加与优化监测词<small id="pickup-completion-ai-help">从新的明确领取轨迹中追加、优化关键词组，通过反例和历史回放后自动生效。使用后台 AI 服务，存疑建议留待核对。</small></label><input id="pickup-completion-ai-enabled" type="checkbox" checked disabled aria-describedby="pickup-completion-ai-help"></div>
-          <p id="pickup-completion-ai-state" class="hint">尚未读取 AI 状态。</p><div class="settings-actions"><button id="pickup-completion-save" type="submit" disabled>保存设置</button></div>
-          <p id="pickup-completion-status" class="hint">尚未读取设置。</p>
-        </form></section>
-        <section class="station-detail detail-body"><h3>监测关键词</h3><p class="hint">支持多组监测词，命中任一组后核对完整领取语义。组内用“＋”连接的词须同时出现。</p><ul id="pickup-completion-rules"></ul></section>
-        <section class="station-detail detail-body"><h3>最近自动完成</h3><ul id="pickup-completion-recent"></ul></section>
-        <section class="station-detail detail-body"><h3>AI 监测词建议</h3><ul id="pickup-completion-candidates"></ul></section>
-        <section class="station-detail detail-body"><h3>监测词变更记录</h3><ul id="pickup-completion-history"></ul></section>
-      </div>
-      <div id="station-settings-view" hidden>
-        <div class="station-heading"><div><h2>站点管理</h2><p class="subtitle">统一管理物流中的驿站与快递柜别名，让取件卡片展示标准化站名。</p></div><button id="station-add" type="button">＋ 新增站点</button></div>
-        <div class="station-layout">
-          <section class="panel station-directory" aria-label="站点目录">
-            <div class="directory-head"><div class="directory-title"><h2>站点目录</h2><span id="station-total">0 个</span></div><label class="station-search"><span aria-hidden="true">⌕</span><input id="station-search-input" type="search" placeholder="搜索站点或别名" aria-label="搜索站点或别名"></label></div>
-            <div class="station-list" id="station-list"></div>
-            <button class="queue-entry" id="station-queue-entry" type="button"><span><strong>AI 待核对</strong><small>候选别名待人工确认</small></span><b id="station-queue-count">0</b></button>
-            <p class="directory-foot">相同站点的不同写法统一管理</p>
-          </section>
-          <section class="panel station-detail" aria-label="站点详情">
-            <header class="detail-head"><div class="detail-title"><span class="station-symbol" aria-hidden="true">⌂</span><div><h2 id="station-detail-name">选择一个站点</h2><p id="station-detail-subtitle">从左侧目录选择，或新增站点</p></div></div><label class="station-switch"><span id="station-enabled-label">启用站点</span><button id="station-enabled" class="toggle" type="button" role="switch" aria-checked="true" aria-label="启用站点"></button></label></header>
-            <div id="station-detail-body" class="detail-body">
-              <form id="station-form">
-                <input id="station-id" type="hidden">
-                <div class="station-field-row"><label class="station-field">标准名称<span class="required">*</span><input id="station-name" required maxlength="160" autocomplete="off"></label><label class="station-field">所在地区<span class="required">*</span><input id="station-region" required maxlength="120" placeholder="例如：中山 · 石岐"></label></div>
-                <div class="alias-head"><h3>站点别名 <span id="alias-count">0 个名称</span></h3><button id="alias-add" class="textbtn" type="button">＋ 添加别名</button></div>
-                <p class="alias-help">别名保留物流中的原名称；子位置如“2号柜”单独保存。</p>
-                <div class="alias-column-head"><span>来源</span><span>原始名称</span><span>子位置</span><span>操作</span></div>
-                <div id="alias-list" class="alias-list"></div>
-                <details class="matching" open><summary><span>匹配验证</span><span class="pill neutral">仅供核对</span></summary><div class="matching-fields"><label>物流站名<input id="verify-logistics" maxlength="200" placeholder="粘贴物流中的站点名"></label><label>对照站名<input id="verify-sms" maxlength="200" placeholder="粘贴另一处站点名"></label></div><button id="verify-station" class="secondary" type="button">验证匹配</button><p id="verify-result" class="verify-result" role="status">验证会保留柜号与门店差异。</p></details>
-                <footer class="detail-footer"><small>保存后立即重新标准化包裹站点名称</small><button id="station-save" type="submit">保存更改</button></footer>
-              </form>
-            </div>
-            <div id="station-empty" class="station-empty" hidden>暂无站点，请先新增一个标准站点。</div>
-            <div id="station-queue-view" class="queue-view" hidden>
-              <header class="queue-head"><div><h3>建议候选 <span id="candidate-count" class="pill warning">0 条待核对</span></h3><p>AI 只读取站点相关片段，不会直接合并订单。</p></div><div class="queue-actions"><small id="ai-frequency-label">尚未配置</small><button id="ai-run" class="secondary" type="button">立即分析</button><button id="ai-open-settings" class="secondary" type="button">AI 设置</button></div></header>
-              <div id="ai-application-note" class="ai-rule">建议经确认后加入站点别名；开启自动调优后，通过校验的修改自动应用，冲突留待核对。</div>
-              <div id="candidate-list" class="candidate-list"></div>
-              <details id="matching-feedback-history" class="ai-settings" hidden><summary>人工纠错反馈流水 <span id="matching-feedback-count" class="pill neutral">尚未读取</span></summary><div class="settings-body"><search id="matching-feedback-filters" class="feedback-filter"><label for="matching-feedback-status">处理结果<select id="matching-feedback-status" name="status"><option value="">全部</option></select></label><label for="matching-feedback-kind">反馈类型<select id="matching-feedback-kind" name="kind"><option value="">全部</option></select></label><label for="matching-feedback-reason">原因码<select id="matching-feedback-reason" name="reasonCode"><option value="">全部</option></select></label><label for="matching-feedback-device">来源<input id="matching-feedback-device" name="device" type="search" maxlength="80"></label><label for="matching-feedback-station">站点<input id="matching-feedback-station" name="station" type="search" maxlength="120"></label><label>时间<input id="matching-feedback-from" name="from" type="date"><input id="matching-feedback-to" name="to" type="date"></label><button id="matching-feedback-filter" class="secondary" type="button">筛选</button></search><div id="matching-feedback-list" class="candidate-list"></div><div class="settings-actions"><button id="matching-feedback-more" class="secondary" type="button" hidden>加载更早记录</button></div></div></details>
-              <details id="ai-daily-learning" class="ai-settings" hidden><summary>每日物流学习 <span id="ai-daily-state" class="pill neutral">尚未读取</span></summary><div class="settings-body"><p id="ai-daily-schedule"></p><p id="ai-daily-result"></p><p id="ai-daily-issues"></p><p>仅从有真实时间证据的到货表达中学习。未知时间格式保留待核对，不猜测日期；共用现有 AI 渠道和每日额度。</p></div></details>
-              <details id="ai-optimization-history" class="ai-settings" hidden><summary>最近自动优化 <span id="ai-optimization-count" class="pill neutral">尚未读取</span></summary><div class="settings-body"><p id="ai-optimization-result" role="status" aria-live="polite"></p><div id="ai-optimization-list" class="candidate-list"></div></div></details>
-              <details id="ai-logistics-candidates" class="ai-settings" hidden><summary>物流识别待处理 <span id="ai-logistics-count" class="pill neutral">尚未读取</span></summary><div class="settings-body"><p>校验未通过的建议不会生效。可在物流识别规则中核对原文，或忽略无关片段。</p><button id="ai-open-logistics" type="button" class="secondary">查看物流识别规则</button><div id="ai-logistics-list" class="candidate-list"></div></div></details>
-              <details id="ai-settings-panel" class="ai-settings"><summary>AI 渠道与自动优化 <span id="ai-config-state" class="pill neutral">未读取</span></summary>
-              <form id="ai-channel-form" class="settings-body" method="post" action="/v1/admin/ai-channels">
-                <h4>统一 AI 渠道</h4>
-                <div class="setting-row"><label for="ai-channel-edit">管理渠道<small id="ai-channel-count">最多保存 10 个渠道，供站点与物流识别共用</small></label><select id="ai-channel-edit" name="channel"><option value="">新增渠道</option></select></div>
-                <div class="setting-row"><label for="ai-channel-name">渠道名称（必填）</label><input id="ai-channel-name" name="name" maxlength="80" required placeholder="例如：常用识别服务"></div>
-                <div class="setting-row"><label for="ai-base-url">接口地址（必填）<small>兼容 Chat Completions 的 HTTPS 根地址</small></label><input id="ai-base-url" name="baseUrl" type="url" maxlength="300" required pattern="https://.*" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://api.example.com"></div>
-                <div class="setting-row"><label for="ai-model">模型（必填）</label><input id="ai-model" name="model" maxlength="120" required autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="例如：deepseek-chat"></div>
-                <div class="setting-row"><label for="ai-api-key">API Key<small id="ai-key-state">未配置；留空保留原密钥</small></label><input id="ai-api-key" name="apiKey" type="password" autocomplete="new-password" maxlength="4096" aria-describedby="ai-key-state" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="输入新密钥，不会回显"></div>
-                <div class="setting-row"><label for="ai-channel-enabled">渠道状态<small>暂停后，正在使用此渠道的优化停止</small></label><select id="ai-channel-enabled" name="enabled"><option value="true">启用</option><option value="false">暂停</option></select></div>
-                <div class="settings-actions"><button id="ai-clear-key" class="danger secondary" type="button" disabled>清除密钥</button><button id="ai-test" class="secondary" type="button" disabled>连接与能力测试</button><button id="ai-channel-save" type="submit">保存渠道</button></div>
-                <p id="ai-channel-result" class="verify-result" role="status" aria-live="polite">渠道密钥仅加密保存在后台，不会回显。</p>
-                <p id="ai-test-result" class="verify-result" role="status" aria-live="polite">保存后可测试各项合成任务，调用计入共享额度。</p><ul id="ai-capability-results" class="ai-capability-results"></ul>
-              </form>
-              <form id="ai-settings-form" class="settings-body" method="post" action="/v1/admin/station-ai">
-                <h4>自动优化</h4>
-                <div class="setting-row"><label for="ai-enabled">启用自动优化<small>新增片段自动分析，不必逐次点击</small></label><button id="ai-enabled" class="toggle ai-toggle off" type="button" role="switch" aria-checked="false" aria-label="启用站点自动优化"></button></div>
-                <div id="ai-auto-apply-row" class="setting-row" hidden><label for="ai-auto-apply">自动调优（站点＋物流）<small id="ai-auto-apply-help">自动添加有证据的站点别名，并优化物流识别规则。通过样例与反例校验后生效，冲突留待核对；最近修改可回滚。</small></label><input id="ai-auto-apply" name="autoApply" type="checkbox" aria-describedby="ai-auto-apply-help"></div>
-                <div class="setting-row"><label for="ai-channel-select">使用渠道</label><select id="ai-channel-select" name="channelId"><option value="">请先保存渠道</option></select></div>
-                <div class="setting-row"><label for="ai-interval">自动检查频率<small>新证据提前检查，重复片段合并处理</small></label><select id="ai-interval" name="intervalMinutes"><option value="360">每 6 小时</option></select></div>
-                <div class="setting-row"><label for="ai-limit">共享每日调用上限<small>最多20次；所有渠道、站点、物流测试和重试共用</small><small id="ai-usage">当日用量尚未读取</small></label><input id="ai-limit" name="dailyLimit" type="number" min="1" max="20" step="1" value="20" inputmode="numeric" required></div>
-                <p class="upload-note">物流优化只使用脱敏轨迹，AI 不会直接合并包裹或读取您的原始账号凭证。</p>
-                <div class="settings-actions"><button id="ai-settings-save" type="submit">保存自动优化设置</button></div>
-                <p id="ai-settings-result" class="verify-result" role="status" aria-live="polite"></p>
-              </form></details>
-            </div>
-            <p id="station-page-note" class="page-note">仅显示当前私人后台的站点规则与待核对材料。</p>
-          </section>
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#2563eb">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>快递取件看板</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <aside class="nav-rail" aria-label="主导航">
+      <div class="brand">
+        <img src="/icon.svg" alt="" class="brand-icon">
+        <div>
+          <div class="brand-title">快递看板</div>
+          <div class="brand-sub" id="nav-version">v2</div>
         </div>
       </div>
-      <div id="logistics-settings-view" hidden>
-        <div class="station-heading"><div><h2>物流识别规则</h2><p class="subtitle">控制到站状态与驿站名提取，保存后在下次采集或刷新物流时生效。</p></div><div class="actions"><button id="logistics-reload" class="secondary" type="button">重新读取</button><button id="logistics-save" type="button" disabled>保存规则</button></div></div>
-        <p class="ai-rule">安全防护固定生效：预计、未到达、中转、退回、催取不算新到站。模板按文字匹配，不支持脚本或正则表达式。</p>
-        <p id="logistics-status" class="hint logistics-status" role="status" aria-live="polite">尚未读取规则。</p>
-        <div class="station-layout logistics-layout">
-          <section class="station-directory logistics-directory" aria-label="物流规则列表">
-            <div class="directory-head"><div class="directory-title"><h2>识别规则</h2><span id="logistics-total">0 条</span></div><button id="logistics-add" class="secondary" type="button" disabled>＋ 新增规则</button></div>
-            <div id="logistics-list" class="station-list"></div>
-            <div class="logistics-defaults"><button id="logistics-restore" class="textbtn" type="button" disabled>恢复默认规则</button></div>
-          </section>
-          <section class="station-detail" aria-label="物流规则编辑">
-            <header class="detail-head"><div class="detail-title"><div><h2 id="logistics-detail-name">选择一条规则</h2><p id="logistics-detail-origin">编辑后保存整组规则</p></div></div><label class="station-switch"><span>启用规则</span><button id="logistics-enabled" class="toggle off" type="button" role="switch" aria-checked="false" aria-label="启用当前物流规则" disabled></button></label></header>
-            <form id="logistics-form" class="detail-body" hidden>
-              <div class="station-field-row"><label class="station-field">规则名称<span class="required">*</span><input id="logistics-name" required maxlength="80" autocomplete="off"></label><label class="station-field">识别用途<select id="logistics-kind"><option value="arrival">到站事件</option><option value="location">仅站点位置</option></select></label></div>
-              <p id="logistics-kind-hint" class="hint"></p>
-              <div class="station-field-row logistics-pattern-fields"><label class="station-field">站名前的文字<span class="required">*</span><textarea id="logistics-starts" rows="4" required maxlength="1620" placeholder="已暂存至\n已存放至" aria-describedby="logistics-starts-hint"></textarea><small id="logistics-starts-hint" class="hint">每行一种，最多 20 种，每种最多 80 字。</small></label><label class="station-field">站名后的文字<input id="logistics-end" maxlength="80" placeholder="例如：，请及时取件"><small class="hint">留空时按标点或文本末尾截取站名。</small></label></div>
-              <label class="station-field">需同时包含的关键词<textarea id="logistics-keywords" rows="2" maxlength="810" placeholder="可留空，每行一个关键词"></textarea><small class="hint">全部关键词都出现才匹配，最多 10 个，每个最多 80 字。</small></label>
-              <details class="matching" open><summary><span>样例验证</span><span class="pill neutral">保存前核对</span></summary><label>物流文字样例<textarea id="logistics-sample" rows="3" maxlength="600" placeholder="粘贴一条物流原文"></textarea></label><label>预期站名<input id="logistics-expected" maxlength="120" placeholder="例如：菜鸟驿站幸福小区店"></label><p class="hint">启用规则时，样例必须提取出完全一致的预期站名；到站规则还需通过到站事件校验。</p><button id="logistics-test" class="secondary" type="button">测试当前草稿</button><p id="logistics-test-result" class="verify-result" role="status" aria-live="polite">测试只使用当前草稿，不会保存或修改已有物流。</p></details>
-              <footer class="detail-footer"><small>更改统一点击上方“保存规则”后生效。</small><button id="logistics-delete" class="danger" type="button">删除规则</button></footer>
-            </form>
-            <p id="logistics-empty" class="station-empty">正在等待规则列表。</p>
-          </section>
-        </div>
+      <nav class="nav-links">
+        <button class="nav-btn active" data-tab="parcels">
+          <span class="nav-ico">📦</span>
+          <span>取件</span>
+        </button>
+        <button class="nav-btn" data-tab="accounts">
+          <span class="nav-ico">🔗</span>
+          <span>账号</span>
+          <span class="nav-badge hidden" id="nav-expired-dot"></span>
+        </button>
+        <button class="nav-btn" data-tab="settings">
+          <span class="nav-ico">⚙️</span>
+          <span>设置</span>
+        </button>
+      </nav>
+      <div class="nav-footer">
+        <button class="btn btn-ghost btn-sm" id="btn-auth-toggle">管理员登录</button>
       </div>
-</div>
-</div></main></div></div>
-<dialog id="parcel-detail-dialog" class="drawer"><div class="dialog-head"><h2 id="parcel-detail-title">包裹详情</h2><button type="button" class="close secondary" data-close="parcel-detail-dialog" aria-label="关闭">×</button></div><div class="dialog-body"><dl id="parcel-detail-meta" class="parcel-detail-meta"></dl><div class="actions parcel-detail-actions"><button id="parcel-detail-refresh" type="button" class="secondary">定向刷新此单物流</button></div><div id="parcel-detail-timeline"></div></div></dialog>
-<dialog id="browser-login-dialog"><div class="dialog-head"><h2 id="bl-dialog-title">网页登录添加平台账号</h2><button type="button" class="close secondary" data-close="browser-login-dialog" aria-label="关闭">×</button></div><div class="dialog-body">
-  <form id="bl-start-form">
-    <div id="bl-step-setup">
-      <input type="hidden" id="bl-account-id">
-      <p class="hint">服务端将启动一个完全隔离的临时浏览器打开对应电商官方登录页，你可以直接输手机号收验证码、拖滑块或扫码；登录成功后自动提取加密保存 Cookie 并立即释放内存。</p>
-      <div class="bl-setup-grid">
-        <label>平台<select id="bl-platform"><option value="pdd">拼多多（手机号验证码）</option><option value="taobao">淘宝（扫码 / 验证码 / 账密）</option><option value="jd">京东（扫码 / 验证码 / 账密）</option></select></label>
-        <label>归属角色<select id="bl-family"></select></label>
-      </div>
-      <label>账号备注名称<input id="bl-label" maxlength="80" placeholder="例如：拼多多买菜小号 / 淘宝大号"></label>
-      <div class="actions"><button type="submit">打开官方登录页</button></div>
-    </div>
-  </form>
-  <div id="bl-step-stage" hidden>
-    <div class="bl-stage-wrap">
-      <div class="bl-top-bar">
-        <div id="bl-shortcuts" class="bl-shortcuts"></div>
-        <div id="bl-zoom-controls" class="bl-zoom-controls">
-          <button type="button" data-zoom="fit">适应窗口</button>
-          <button type="button" class="secondary" data-zoom="125">125%</button>
-          <button type="button" class="secondary" data-zoom="150">150%</button>
-        </div>
-      </div>
-      <p id="bl-status" class="account-error" role="status"></p>
-      <div class="bl-viewport-scroll"><div id="bl-viewport" class="bl-viewport"><div id="bl-loading" class="bl-loading">正在打开官方登录页…</div><img id="bl-screen" alt="远程平台登录画面" hidden></div></div>
-      <p id="bl-url" class="bl-url"></p>
-      <div id="bl-pdd-panel" class="bl-pdd-panel" hidden>
-        <form id="bl-pdd-sms-form" class="bl-pdd-row">
-          <input id="bl-pdd-phone" type="tel" inputmode="numeric" autocomplete="tel" maxlength="20" placeholder="输入拼多多手机号（自动勾选协议）">
-          <button id="bl-pdd-send-btn" type="submit">发送验证码</button>
-        </form>
-        <form id="bl-pdd-login-form" class="bl-pdd-row">
-          <input id="bl-pdd-code" type="tel" inputmode="numeric" autocomplete="one-time-code" maxlength="12" placeholder="输入收到的短信验证码">
-          <button id="bl-pdd-submit-btn" type="submit">勾选同意并登录</button>
-        </form>
-      </div>
-      <form id="bl-type-form" class="bl-input-bar">
-        <input id="bl-type-input" type="text" autocomplete="off" placeholder="先点画面里的输入框，再在此输入手机号或验证码后点发送（电脑也可直接敲键盘）">
-        <button type="submit">发送文字</button>
-        <button id="bl-key-backspace" type="button" class="secondary">退格</button>
-        <button id="bl-key-enter" type="button" class="secondary">回车</button>
-      </form>
-      <p id="bl-tips" class="bl-tips"></p>
-      <div class="bl-footer">
-        <button id="bl-cancel" type="button" class="secondary">取消</button>
-        <button id="bl-capture" type="button">我已登录，立即保存</button>
-      </div>
-    </div>
+    </aside>
+
+    <main class="main-content">
+      <div id="view-root" class="view-container"></div>
+    </main>
   </div>
-</div></dialog>
-<dialog id="account-dialog" class="drawer"><div class="dialog-head"><h2 id="account-dialog-title"><span id="account-heading">添加平台账号</span></h2><button type="button" class="close secondary" data-close="account-dialog" aria-label="关闭">×</button></div><div class="dialog-body">        <form id="account-form">
-          <input id="account-id" type="hidden">
-          <label>所属角色<select id="account-family"></select></label><div class="row"><label>平台<select id="platform"><option value="taobao">淘宝</option><option value="pdd">拼多多</option><option value="jd">京东</option><option disabled>抖音商城 · 待接入</option></select></label><label>账号名称<input id="label" required maxlength="80" placeholder="例如：淘宝大号 / 拼多多买菜号"></label></div>
-          <label>平台 Cookie<textarea id="cookie" rows="3" maxlength="16384" autocomplete="off" spellcheck="false" placeholder="可手动粘贴 Cookie，或直接使用「网页重新登录」自动获取"></textarea></label>
-          <div class="row"><label>采集间隔<select id="interval"><option value="15">15 分钟</option><option value="30">30 分钟</option><option value="60">60 分钟</option></select></label><label class="checkbox"><input id="enabled" type="checkbox" checked>启用自动同步</label></div>
-          <p class="hint">三个平台自动错开约 5 分钟采集。更新已有账号时，留空保留原 Cookie。保存不会立刻访问平台，可点击账号的“立即采集”。</p>
-          <div class="actions"><button>保存账号</button><button id="account-browser-relogin" type="button" class="secondary" hidden>🌐 网页重新登录</button><button id="account-collect" type="button" class="secondary" hidden>立即采集</button><button id="cancel-edit" type="button" class="secondary">取消编辑</button></div>
-        </form>
-        </div></dialog>
-<dialog id="family-dialog" class=""><div class="dialog-head"><h2 id="family-dialog-title">新增角色</h2><button type="button" class="close secondary" data-close="family-dialog" aria-label="关闭">×</button></div><div class="dialog-body"><form id="family-form"><input type="hidden" id="family-edit-id"><label>角色名称<input id="family-name" required maxlength="80" placeholder="例如：本人 / 小号 / 家人"></label><div class="actions"><button>保存角色</button></div></form></div></dialog>
-<dialog id="station-review-dialog"><div class="dialog-head"><div><h2>核对并加入站点</h2><p class="hint">确认前请检查原文与标准站点</p></div><button type="button" class="close secondary" id="station-review-close" aria-label="关闭">×</button></div><form id="station-review-form" class="dialog-body"><div id="review-evidence" class="review-evidence"></div><label>标准站点选择<span class="required">*</span><select id="review-station" required></select></label><div id="review-new-fields" hidden><label>新站点标准名称<input id="review-new-name" maxlength="160"></label><label>新站点地区<input id="review-new-region" maxlength="120" placeholder="例如：中山 · 石岐"></label></div><label>原文站点别名<input id="review-alias" required maxlength="120"></label><label>子位置<input id="review-sub-location" maxlength="120" placeholder="例如：2号柜"></label><div class="dialog-actions"><button id="review-cancel" class="secondary" type="button">取消</button><button type="submit">确认加入</button></div></form></dialog>
-<script type="module" src="/admin.js"></script></body></html>
+
+  <div id="modal-root"></div>
+  <div id="drawer-root"></div>
+  <div id="toast-root" class="toast-stack" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

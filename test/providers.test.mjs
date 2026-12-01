@@ -1,0 +1,235 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { collectCainiao, fetchCainiaoIdentityCode, keepAliveCainiao } from '../src/providers/cainiao.mjs';
+import { createFengchaoAuth, collectFengchao } from '../src/providers/fengchao.mjs';
+import { collectMi, miBindPhone, miListPhones, miUnbindPhone } from '../src/providers/mi.mjs';
+import { collectJd, isJdNonExpressOrder, keepAliveJd } from '../src/providers/jd.mjs';
+import { collectPddStation, fetchPddIdentityCode } from '../src/providers/pdd.mjs';
+import { lookupWaybillPublic } from '../src/providers/manual-lookup.mjs';
+
+test('Cainiao handles TOKEN_EXOIRED retry, collects packages, and fetches identity QR', async () => {
+  let calls = 0;
+  const mockFetch = async (url) => {
+    calls++;
+    const u = String(url);
+    if (u.includes('querypdspackagedatalist')) {
+      if (calls === 1) {
+        return new Response(JSON.stringify({ ret: ['FAIL_SYS_TOKEN_EXOIRED::令牌过期'] }), {
+          status: 200,
+          headers: { 'set-cookie': '_m_h5_tk=newtok_999; Path=/' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          ret: ['SUCCESS::调用成功'],
+          data: {
+            totalPage: 1,
+            packages: [
+              {
+                mailNo: 'YT1122334455667',
+                cpName: '圆通速递',
+                packageStatus: 'ARRIVED',
+                stationInfo: { stationName: '东门菜鸟驿站', authCode: '12-1-8899' },
+                packageItem: [{ itemTitle: '无线吸尘器', itemPic: '//img.alicdn.com/vac.jpg' }],
+                lastLogisticTime: '2026-11-30 10:00:00',
+                lastLogisticDetail: '已入库',
+              },
+              {
+                mailNo: 'ZTO999888777',
+                cpName: '中通',
+                packageStatus: 'ARRIVED',
+                stationInfo: { stationName: '北门驿站', authCode: 'needsms' },
+              },
+            ],
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    if (u.includes('queryalltrace')) {
+      return new Response(JSON.stringify({ ret: ['SUCCESS::ok'], data: {} }), { status: 200 });
+    }
+    if (u.includes('nbpickup.identitycode.get')) {
+      return new Response(
+        JSON.stringify({
+          ret: ['SUCCESS::ok'],
+          data: { model: { identityCode: 'CN8877665544', expireTime: 300, fullname: '测试站点' } },
+        }),
+        { status: 200 },
+      );
+    }
+    if (u.includes('package.count.query')) {
+      return new Response(JSON.stringify({ ret: ['FAIL_SYS_SESSION_EXPIRED::登录失效'] }), { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  const res = await collectCainiao('_m_h5_tk=oldtok_1; cookie2=abc; unb=123', { fetchImpl: mockFetch, now: () => 1700000000000 });
+  assert.equal(res.parcels.length, 2);
+  assert.equal(res.parcels[0].pickupCode, '12-1-8899');
+  assert.equal(res.parcels[0].productImage, 'https://img.alicdn.com/vac.jpg');
+  // Placeholder 'needsms' rejected cleanly
+  assert.equal(res.parcels[1].pickupCode, '');
+  assert.ok(res.refreshedCookie.includes('newtok_999'));
+
+  const idRes = await fetchCainiaoIdentityCode('_m_h5_tk=newtok_999; cookie2=abc', { fetchImpl: mockFetch });
+  assert.equal(idRes.code, 'CN8877665544');
+  assert.ok(idRes.qrDataUrl.startsWith('data:image/png;base64,'));
+
+  const hb = await keepAliveCainiao('_m_h5_tk=newtok_999; cookie2=abc', { fetchImpl: mockFetch });
+  assert.equal(hb.ok, false);
+  assert.equal(hb.outcome, 'auth_expired');
+});
+
+test('Fengchao sends code, logs in, and parses cabinets', async () => {
+  const { generateKeyPairSync } = await import('node:crypto');
+  const { publicKey } = generateKeyPairSync('rsa', { modulusLength: 1024 });
+  const spkiDer = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+
+  const mockFetch = async (url) => {
+    const u = String(url);
+    if (u.includes('secureCheckMobile')) {
+      return new Response(
+        JSON.stringify({ code: '150100000', data: { pubKey: spkiDer, requestCode: 'req1', ip: '1.2.3.4', timestamp: '123456' } }),
+        { status: 200 },
+      );
+    }
+    if (u.includes('secureSendCode')) {
+      return new Response(JSON.stringify({ code: '0', success: true }), { status: 200 });
+    }
+    if (u.includes('secureLoginByPhone')) {
+      return new Response(JSON.stringify({ code: '0' }), {
+        status: 200,
+        headers: { authorization: 'Bearer fc_tok_xyz' },
+      });
+    }
+    if (u.includes('queryWaitPick')) {
+      return new Response(
+        JSON.stringify({
+          code: '0',
+          data: {
+            cabinets: [
+              {
+                address: '3号楼丰巢柜',
+                boxes: [{ packages: [{ expressId: 'SF1234567890123', code: '66778899', companyName: '顺丰速运', putTime: 1700000000 }] }],
+              },
+            ],
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  const auth = createFengchaoAuth({ fetchImpl: mockFetch, now: () => 1700000000000 });
+  const sent = await auth.sendCode('13800138000');
+  assert.equal(sent.maskedMobile, '138****8000');
+  const logged = await auth.login('13800138000', '123456');
+
+  const res = await collectFengchao(logged.credential, { fetchImpl: mockFetch, now: () => 1700000100000 });
+  assert.equal(res.parcels.length, 1);
+  assert.equal(res.parcels[0].pickupCode, '66778899');
+  assert.equal(res.parcels[0].station, '3号楼丰巢柜');
+});
+
+test('Mi phone bind/unbind and encrypted getList collection', async () => {
+  const baseCred = JSON.stringify({ token: 'mi_tok', cUserId: '10086', phones: [] });
+  const bound = miBindPhone(baseCred, '13911112222');
+  assert.equal(miListPhones(bound.credential)[0].masked, '139****2222');
+
+  const { miAesEncrypt } = await import('../src/providers/mi.mjs');
+  const mockFetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/cpa/express/v2/getList')) {
+      const respCipher = miAesEncrypt(
+        JSON.stringify({
+          code: '0',
+          data: {
+            expressList: [
+              {
+                mailNo: 'JT1122334455667',
+                cpName: '极兔速递',
+                pickupCode: '2-3-401',
+                stationName: '兔喜超市',
+                productName: '键盘腕托',
+              },
+            ],
+          },
+        }),
+      );
+      return new Response(respCipher, { status: 200 });
+    }
+    return new Response(miAesEncrypt(JSON.stringify({ code: '0', data: {} })), { status: 200 });
+  };
+
+  const res = await collectMi(bound.credential, { fetchImpl: mockFetch, now: () => 1700000000000 });
+  assert.equal(res.parcels.length, 1);
+  assert.equal(res.parcels[0].pickupCode, '2-3-401');
+  const unbound = miUnbindPhone(bound.credential, bound.phones[0].id);
+  assert.equal(unbound.phones.length, 0);
+});
+
+test('JD filters flash delivery, detects expiry dual-probe, and PDD station + identity code works', async () => {
+  assert.equal(isJdNonExpressOrder({ orderType: 4, statusInfo: { orderStateName: '配送中' } }), true);
+  assert.equal(isJdNonExpressOrder({ orderType: 0, wareList: [{ name: '京东秒送鲜奶', wareType: 0 }], statusInfo: { orderStateName: '配送中' } }), true);
+  assert.equal(isJdNonExpressOrder({ orderType: 0, wareList: [{ name: '显示器支架', wareType: 0 }], statusInfo: { orderStateName: '等待收货' } }), false);
+
+  const mockJd = async (url) => {
+    if (String(url).includes('api.m.jd.com')) {
+      return new Response(JSON.stringify({ code: 3 }), { status: 200 });
+    }
+    return new Response('', { status: 302, headers: { location: 'https://plogin.m.jd.com/login/login' } });
+  };
+  const jdHb = await keepAliveJd('thor=expired', { fetchImpl: mockJd });
+  assert.equal(jdHb.outcome, 'auth_expired');
+
+  const mockPdd = async (url) => {
+    const u = String(url);
+    if (u.includes('bind/mobile/station/package')) return new Response(JSON.stringify({ success: true, error_code: 0 }), { status: 200 });
+    if (u.includes('station/package')) {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          result: {
+            combine_list: [
+              {
+                company_name: '南街多多买菜点',
+                combine_track_list: [{ tracking_number: 'STO123456789012', pick_code: '665544', user_relation_flag: false }],
+              },
+            ],
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    if (u.includes('generate_identification_code')) {
+      return new Response(JSON.stringify({ success: true, result: { identification_code: 'PDD_ID_999', expire_mills: 300000, mobile_info: '138****8000' } }), {
+        status: 200,
+      });
+    }
+    return new Response(JSON.stringify({ success: true, result: { traces: [] } }), { status: 200 });
+  };
+  const pddRes = await collectPddStation('PDDAccessToken=tok; pdd_user_id=123', { fetchImpl: mockPdd });
+  assert.equal(pddRes.parcels.length, 1);
+  assert.equal(pddRes.parcels[0].pickupCode, '665544');
+  const pddId = await fetchPddIdentityCode('PDDAccessToken=tok; pdd_user_id=123', { fetchImpl: mockPdd });
+  assert.equal(pddId.code, 'PDD_ID_999');
+
+  // Public no-login MTOP manual lookup
+  const mockPublic = async (url) => {
+    const u = String(url);
+    if (u.includes('querycpbymailno')) return new Response(JSON.stringify({ ret: ['SUCCESS::ok'], data: { result: [{ tpCode: 'SF' }] } }), { status: 200 });
+    return new Response(
+      JSON.stringify({
+        ret: ['SUCCESS::ok'],
+        data: { result: [{ cpName: '顺丰速运', detailList: [{ time: '2026-12-01 10:00:00', desc: '顺丰速运 已收取快件' }] }] },
+      }),
+      { status: 200 },
+    );
+  };
+  const pub = await lookupWaybillPublic('SF1234567890123', { fetchImpl: mockPublic });
+  assert.equal(pub.carrier, '顺丰速运');
+  assert.equal(pub.events.length, 1);
+});

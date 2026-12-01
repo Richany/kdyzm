@@ -1,0 +1,152 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { carrierDisplayName, carrierKey, inferCarrierFromWaybill, normalizeCarrier, normalizeWaybill } from '../src/core/carrier.mjs';
+import { cleanPickupCode, isFilteredNonParcelOrder, normalizeImageUrl, normalizeTraceEvents, parseTimestampMs } from '../src/core/models.mjs';
+import { deriveParcelStatus } from '../src/core/status-engine.mjs';
+import { applyStationAliases, cleanStationName, isGenericStation } from '../src/core/station.mjs';
+import { findMatchingParcel, maskedTrackingMatches, mergeParcel } from '../src/core/merge-engine.mjs';
+import { parsePickupSms } from '../src/core/sms-parser.mjs';
+import { adaptiveSyncIntervalMinutes, evaluateHealthOutcome, planKeepAlive } from '../src/core/keepalive-plan.mjs';
+
+test('carrier normalization & inference', () => {
+  assert.equal(normalizeWaybill(' yt 1234-5678 '), 'YT1234-5678');
+  assert.equal(carrierKey('中通快递'), 'ZTO');
+  assert.equal(carrierKey('圆通速递'), 'YTO');
+  assert.equal(carrierKey('丰巢代收点'), '');
+  assert.equal(inferCarrierFromWaybill('SF1234567890123'), 'SF');
+  assert.equal(inferCarrierFromWaybill('JDV123456789012'), 'JD');
+  assert.equal(inferCarrierFromWaybill('EA123456789CN'), 'EMS');
+  const norm = normalizeCarrier('未知快递', 'YT1234567890123');
+  assert.equal(norm.carrierKey, 'YTO');
+  assert.equal(norm.carrierName, '圆通速递');
+  assert.equal(carrierDisplayName('JTSD'), '极兔速递');
+});
+
+test('models cleaning & filtering', () => {
+  assert.equal(normalizeImageUrl('//img.alicdn.com/a.jpg'), 'https://img.alicdn.com/a.jpg');
+  assert.equal(normalizeImageUrl('javascript:alert(1)'), '');
+  assert.equal(cleanPickupCode('needsms'), '');
+  assert.equal(cleanPickupCode('-1'), '');
+  assert.equal(cleanPickupCode('：12-3-4567。'), '12-3-4567');
+  assert.equal(isFilteredNonParcelOrder({ productTitle: '京东秒送鲜花' }), true);
+  assert.equal(isFilteredNonParcelOrder({ statusText: '交易关闭' }), true);
+  assert.equal(isFilteredNonParcelOrder({ productTitle: '机械键盘', statusText: '卖家已发货' }), false);
+
+  const ts = parseTimestampMs('2026-11-29 10:30:00');
+  assert.ok(ts > 0);
+  const events = normalizeTraceEvents([
+    { time: '2026-11-29 10:00:00', description: '到达分拨中心', provider: 'taobao' },
+    { time: '2026-11-29 10:00:00', description: '到达分拨中心', provider: 'cainiao' },
+    { time: '2026-11-29 14:00:00', description: '已放入菜鸟驿站', provider: 'cainiao' },
+  ]);
+  assert.equal(events.length, 2);
+  assert.equal(events[0].description, '已放入菜鸟驿站');
+});
+
+test('masked tracking & cross-platform merge preserves ecommerce title and aggregator code', () => {
+  assert.equal(maskedTrackingMatches('YT12*******5678', 'YT1234567895678'), true);
+  assert.equal(maskedTrackingMatches('YT12*******9999', 'YT1234567895678'), false);
+  assert.equal(maskedTrackingMatches('Y***8', 'YT1234567895678'), false); // <6 visible chars
+
+  const existing = [];
+  const { parcel: tbParcel } = mergeParcel(null, {
+    id: 'p1',
+    platform: 'taobao',
+    accountId: 'acc-tb',
+    sourceKey: 'tb-order-100',
+    waybillNo: 'YT12*******5678',
+    carrier: '圆通',
+    productTitle: '索尼降噪耳机',
+    productImage: '//img.alicdn.com/ear.jpg',
+    platformStatus: 'signed',
+    events: [{ time: '2026-11-29 12:00:00', description: '已由阳光花园菜鸟驿站代收并签收' }],
+  });
+  existing.push(tbParcel);
+
+  const incomingCainiao = {
+    platform: 'cainiao',
+    accountId: 'acc-cn',
+    sourceKey: 'cn-pkg-200',
+    waybillNo: 'YT1234567895678',
+    carrier: '圆通速递',
+    pickupCode: '3-2-1045',
+    station: '阳光花园东门菜鸟驿站',
+    platformStatus: 'arrived',
+    events: [{ time: '2026-11-29 12:05:00', description: '已入库待取件，取件码3-2-1045' }],
+  };
+  const hit = findMatchingParcel(existing, incomingCainiao);
+  assert.ok(hit);
+  assert.equal(hit.id, 'p1');
+
+  const { parcel: merged, newlyArrived, newlyCoded } = mergeParcel(hit, incomingCainiao);
+  assert.equal(merged.waybillNo, 'YT1234567895678');
+  assert.equal(merged.productTitle, '索尼降噪耳机');
+  assert.equal(merged.productImage, 'https://img.alicdn.com/ear.jpg');
+  assert.equal(merged.pickupCode, '3-2-1045');
+  assert.equal(merged.station, '阳光花园东门菜鸟驿站');
+  assert.equal(merged.status, 'arrived'); // Station active code overrides Taobao proxy signed!
+  assert.equal(newlyArrived, true);
+  assert.equal(newlyCoded, true);
+
+  // Manual picked must never be reverted by subsequent syncs
+  const pickedParcel = { ...merged, picked: true, pickedAt: 1700000000000, status: 'picked' };
+  const afterSync = mergeParcel(pickedParcel, incomingCainiao);
+  assert.equal(afterSync.parcel.picked, true);
+  assert.equal(afterSync.parcel.status, 'picked');
+  assert.equal(afterSync.newlyArrived, false);
+});
+
+test('deriveParcelStatus & station alias helpers', () => {
+  assert.equal(cleanStationName('您的包裹已到达万科城兔喜生活请及时取件'), '万科城兔喜生活');
+  assert.equal(isGenericStation('菜鸟驿站'), true);
+  assert.equal(isGenericStation('万科城菜鸟驿站'), false);
+  assert.equal(
+    applyStationAliases('万科城1期东门兔喜生活', [{ pattern: '兔喜', displayName: '东门兔喜超市' }]),
+    '东门兔喜超市',
+  );
+  assert.equal(
+    deriveParcelStatus({ platformStatus: 'transit', events: [{ description: '快递员正在派送中' }] }).status,
+    'delivering',
+  );
+});
+
+test('sms parser extracts pickup code/station/waybill while rejecting bare phone numbers', () => {
+  const sms1 = parsePickupSms('【菜鸟驿站】您的圆通包裹YT9988776655443已到阳光花园北门菜鸟驿站，取件码：15-2-3089，请凭码领取。');
+  assert.equal(sms1.pickupCode, '15-2-3089');
+  assert.equal(sms1.waybillNo, 'YT9988776655443');
+  assert.equal(sms1.carrier, '圆通速递');
+  assert.match(sms1.station, /阳光花园北门菜鸟驿站/);
+
+  const sms2 = parsePickupSms('【丰巢】凭12345678到1号楼丰巢快递柜取中通快递（尾号6677）');
+  assert.equal(sms2.pickupCode, '12345678');
+  assert.equal(sms2.carrier, '中通快递');
+  assert.equal(sms2.phoneTail, '6677');
+  assert.match(sms2.station, /丰巢/);
+
+  // Bare 11-digit mobile phone must NOT be mistaken as parcel
+  const phoneOnly = parsePickupSms('13812345678');
+  assert.equal(phoneOnly.isEmpty, true);
+  assert.equal(phoneOnly.waybillNo, '');
+});
+
+test('keepalive plan & health outcome', () => {
+  const now = 1_700_000_000_000;
+  const DAY = 24 * 60 * 60 * 1000;
+  assert.equal(planKeepAlive({ platform: 'pdd', now }).shouldRun, false);
+  assert.equal(
+    planKeepAlive({ platform: 'taobao', cookieUpdatedAt: now - 12 * DAY, lastSyncAt: now - 5 * 3600e3, now }).shouldRun,
+    true,
+  );
+  assert.deepEqual(evaluateHealthOutcome({ outcome: 'auth_expired', consecutiveFailures: 0 }), {
+    status: 'expired',
+    consecutiveFailures: 1,
+    shouldAlertExpiry: true,
+  });
+  assert.equal(evaluateHealthOutcome({ outcome: 'rate_limited', consecutiveFailures: 2 }).shouldAlertExpiry, false);
+  assert.equal(evaluateHealthOutcome({ outcome: 'network_error', consecutiveFailures: 1 }).status, 'warning');
+  assert.equal(evaluateHealthOutcome({ outcome: 'network_error', consecutiveFailures: 2 }).status, 'expired');
+  assert.equal(adaptiveSyncIntervalMinutes([{ status: 'delivering' }]), 15);
+  assert.equal(adaptiveSyncIntervalMinutes([{ status: 'arrived' }]), 30);
+  assert.equal(adaptiveSyncIntervalMinutes([]), 60);
+});

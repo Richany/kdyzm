@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { decryptCookie, encryptCookie, fail, text } from './crypto.mjs';
+import { validateNotificationUrl } from '../app/notifier.mjs';
 import { findMatchingParcel, mergeParcel } from '../core/merge-engine.mjs';
 import { applyStationAliases, cleanStationName } from '../core/station.mjs';
 import { cleanPickupCode, normalizeTraceEvents } from '../core/models.mjs';
@@ -10,6 +11,18 @@ import { normalizeCarrier, normalizeWaybill } from '../core/carrier.mjs';
 import { migrateV1IfNeeded } from './migrate-v1.mjs';
 
 const SUPPORTED_PLATFORMS = new Set(['cainiao', 'fengchao', 'mi', 'taobao', 'jd', 'pdd']);
+
+function maskNotificationUrl(rawUrl) {
+  if (!rawUrl) return '';
+  try {
+    const u = new URL(String(rawUrl));
+    const tail = u.pathname && u.pathname !== '/' ? u.pathname.slice(-4) : '';
+    const suffix = tail ? `/****${tail}` : '/****';
+    return `${u.origin}${suffix}`;
+  } catch {
+    return '已加密';
+  }
+}
 
 function safeParse(raw, fallback = null) {
   if (typeof raw !== 'string') return fallback;
@@ -488,7 +501,7 @@ export class Store {
           out.config = safeParse(decryptCookie(r.secret, this.key, `notify:${r.id}`), {});
         } else {
           const cfg = safeParse(decryptCookie(r.secret, this.key, `notify:${r.id}`), {});
-          out.summary = cfg.baseUrl || cfg.url || '';
+          out.summary = maskNotificationUrl(cfg.baseUrl || cfg.url || '');
           out.preset = cfg.preset || '';
           out.group = cfg.group || '';
         }
@@ -504,6 +517,11 @@ export class Store {
       : ['parcel_arrived', 'pickup_code_new', 'account_expired'];
     const enabled = input.enabled !== false;
     const config = input.config && typeof input.config === 'object' ? input.config : {};
+    if (type === 'bark') {
+      validateNotificationUrl(config.baseUrl);
+    } else {
+      validateNotificationUrl(config.url);
+    }
 
     const meta = { id, type, name, enabled, events, updatedAt: this.now() };
     const encrypted = encryptCookie(JSON.stringify(config), this.key, `notify:${id}`);
@@ -612,18 +630,15 @@ export class Store {
       }
       for (const p of payload.parcels) {
         if (!p || typeof p !== 'object') continue;
-        this.mergeAndSaveIncoming({
+        const { parcel: saved } = this.mergeAndSaveIncoming({
           ...p,
           platform: p.sources?.[0]?.platform || 'manual',
           accountId: p.sources?.[0]?.accountId || '',
           sourceKey: p.sources?.[0]?.sourceKey || p.waybillNo || p.id,
           carrier: p.carrierName || p.carrierKey || '',
         });
-        if (p.picked && p.id) {
-          const existing = this.parcel(p.id);
-          if (existing && !existing.picked) {
-            this.saveParcelRow({ ...existing, picked: true, pickedAt: p.pickedAt || this.now(), status: 'picked' });
-          }
+        if (p.picked && saved && !saved.picked) {
+          this.saveParcelRow({ ...saved, picked: true, pickedAt: p.pickedAt || this.now(), status: 'picked' });
         }
         importedParcels++;
       }

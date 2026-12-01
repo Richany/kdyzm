@@ -2,7 +2,7 @@ FROM node:24.13.0-bookworm-slim
 LABEL org.opencontainers.image.source="https://github.com/Richany/kdyzm" \
       org.opencontainers.image.title="kdyzm-web" \
       org.opencontainers.image.description="Personal multi-account parcel Web console with built-in browser login (forked from zsdd2/kdyzm)" \
-      org.opencontainers.image.version="3.2.8"
+      org.opencontainers.image.version="5.0.0"
 RUN apt-get update && apt-get install -y --no-install-recommends \
       chromium \
       fonts-wqy-zenhei \

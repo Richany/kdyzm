@@ -7,19 +7,22 @@ export function openIdentityModal({ session, requireAuthPrompt }) {
   const root = document.getElementById('modal-root');
   let activePlatform = 'cainiao';
   let timer = null;
+  let loadSeq = 0;
 
   const cleanup = () => {
+    loadSeq++;
     if (timer) clearInterval(timer);
     root.innerHTML = '';
   };
 
   async function load(force = false) {
+    const seq = ++loadSeq;
     const body = root.querySelector('#identity-body');
     if (!body) return;
     body.innerHTML = '<div class="muted" style="padding:32px;text-align:center">正在获取官方实时身份码…</div>';
     try {
       const { identity } = await apiFetch(`/v1/identity-codes/${activePlatform}${force ? '?force=1' : ''}`);
-      if (!root.querySelector('#identity-body')) return;
+      if (seq !== loadSeq || !root.querySelector('#identity-body')) return;
 
       const renderCountdown = () => {
         const el = root.querySelector('#id-countdown');
@@ -58,7 +61,7 @@ export function openIdentityModal({ session, requireAuthPrompt }) {
       if (timer) clearInterval(timer);
       timer = setInterval(renderCountdown, 1000);
     } catch (err) {
-      if (!root.querySelector('#identity-body')) return;
+      if (seq !== loadSeq || !root.querySelector('#identity-body')) return;
       body.innerHTML = `<div style="padding:24px;text-align:center;color:var(--red)">${escapeHtml(err.message)}</div>`;
     }
   }

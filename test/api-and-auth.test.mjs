@@ -65,7 +65,11 @@ test('HTTP API setup, readonly/auth cookies, bookmarklet, SMS add, and password 
     },
   });
   const store = new Store({ filename: dbFile, key: config.key });
-  const notifier = createNotifier({ store, config });
+  const notifier = createNotifier({
+    store,
+    config,
+    fetchImpl: async () => new Response('{"code":200}', { status: 200 }),
+  });
   const scheduler = createScheduler({ store, config, browserPool: null, notifier });
   const wsScreencast = createWsScreencastManager({ store, browserPool: null });
   const server = createServer({
@@ -75,7 +79,7 @@ test('HTTP API setup, readonly/auth cookies, bookmarklet, SMS add, and password 
     notifier,
     wsScreencast,
     publicDir: join(process.cwd(), 'public'),
-    version: '4.0.0',
+    version: '5.0.0',
   });
 
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -143,6 +147,70 @@ test('HTTP API setup, readonly/auth cookies, bookmarklet, SMS add, and password 
     });
     assert.equal(ingestRes.status, 200);
 
+    // Bookmarklet preserves token on invalid cookie, then updates existing accountId on valid retry
+    const existAccRes = await fetch(`${base}/v1/accounts`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ platform: 'jd', label: '旧京东', cookie: 'thor=old_thor' }),
+    });
+    const { account: jdExisting } = await existAccRes.json();
+    const bmReauthRes = await fetch(`${base}/v1/auth/bookmarklet/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ platform: 'jd', label: '重登京东', accountId: jdExisting.id }),
+    });
+    const bmReauth = await bmReauthRes.json();
+    const badIngest = await fetch(`${base}/v1/auth/bookmarklet/ingest`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: bmReauth.token, host: 'order.jd.com', cookie: 'foo=bar_missing_thor' }),
+    });
+    assert.equal(badIngest.status, 400);
+    const goodIngest = await fetch(`${base}/v1/auth/bookmarklet/ingest`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: bmReauth.token, host: 'order.jd.com', cookie: 'thor=new_thor_456' }),
+    });
+    assert.equal(goodIngest.status, 200);
+    const goodJson = await goodIngest.json();
+    assert.equal(goodJson.account.id, jdExisting.id);
+    assert.equal(store.cookie(jdExisting.id), 'thor=new_thor_456');
+
+    // Notification channel URL validation & summary masking
+    const badNotify = await fetch(`${base}/v1/notifications`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ type: 'bark', name: 'Bad', config: { baseUrl: 'http://169.254.169.254/latest' } }),
+    });
+    assert.equal(badNotify.status, 400);
+    const okNotify = await fetch(`${base}/v1/notifications`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ type: 'bark', name: 'MyBark', config: { baseUrl: 'https://api.day.app/SuperSecretKey9999' } }),
+    });
+    assert.equal(okNotify.status, 201);
+    const listNotify = await fetch(`${base}/v1/notifications`, { headers: { cookie } });
+    const listNotifyJson = await listNotify.json();
+    assert.ok(!JSON.stringify(listNotifyJson).includes('SuperSecretKey9999'));
+    assert.ok(listNotifyJson.channels[0].summary.includes('****'));
+
+    // Version & Bearer token logout invalidation
+    const healthJson = await (await fetch(`${base}/health`)).json();
+    assert.equal(healthJson.version, '5.0.0');
+    const loginBearer = await (
+      await fetch(`${base}/v1/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'owner', password: 'StrongPassword123' }),
+      })
+    ).json();
+    assert.equal((await fetch(`${base}/v1/admin/status`, { headers: { authorization: `Bearer ${loginBearer.token}` } })).status, 200);
+    await fetch(`${base}/v1/auth/logout`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${loginBearer.token}` },
+    });
+    assert.equal((await fetch(`${base}/v1/admin/status`, { headers: { authorization: `Bearer ${loginBearer.token}` } })).status, 401);
+
     // Change password invalidates old session cookie
     const chgRes = await fetch(`${base}/v1/admin/password`, {
       method: 'POST',
@@ -151,6 +219,65 @@ test('HTTP API setup, readonly/auth cookies, bookmarklet, SMS add, and password 
     });
     assert.equal(chgRes.status, 200);
     assert.equal((await fetch(`${base}/v1/admin/status`, { headers: { cookie } })).status, 401);
+  } finally {
+    server.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('GET /v1/identity-codes/cainiao strips refreshedCookie while persisting rotated cookie in store', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kdyzm-idcode-'));
+  let setupCode = '';
+  const dbFile = join(dir, 'pickcode.db');
+  const config = new AdminConfiguration({
+    filename: dbFile,
+    authMode: 'readonly',
+    log: (line) => {
+      const m = line.match(/KDYZM_SETUP_CODE=([\w-]+)/);
+      if (m) setupCode = m[1];
+    },
+  });
+  const store = new Store({ filename: dbFile, key: config.key });
+  const mockFetch = async () =>
+    new Response(
+      JSON.stringify({
+        ret: ['SUCCESS::ok'],
+        data: { model: { identityCode: 'CNID-88889999', fullname: '东门菜鸟', expireTime: 300 } },
+      }),
+      {
+        status: 200,
+        headers: { 'set-cookie': 'cookie2=rotated_c2; _m_h5_tk=fresh_tk_1; Path=/' },
+      },
+    );
+  const scheduler = createScheduler({ store, config, browserPool: null, fetchImpl: mockFetch });
+  const wsScreencast = createWsScreencastManager({ store, browserPool: null });
+  const server = createServer({
+    config,
+    store,
+    scheduler,
+    notifier: createNotifier({ store, config }),
+    wsScreencast,
+    publicDir: join(process.cwd(), 'public'),
+    fetchImpl: mockFetch,
+    version: '5.0.0',
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const setupRes = await fetch(`${base}/v1/setup`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ setupCode, username: 'owner', password: 'StrongPassword123' }),
+    });
+    const cookie = setupRes.headers.get('set-cookie').split(';')[0];
+    const acc = store.saveAccount({ platform: 'cainiao', label: '菜鸟测试', cookie: 'cookie2=old_c2; unb=999; _m_h5_tk=old_1' });
+    const resp = await fetch(`${base}/v1/identity-codes/cainiao`, { headers: { cookie } });
+    assert.equal(resp.status, 200);
+    const body = await resp.json();
+    assert.equal(body.identity.code, 'CNID-88889999');
+    assert.equal('refreshedCookie' in body.identity, false);
+    assert.ok(store.cookie(acc.id).includes('cookie2=rotated_c2'));
   } finally {
     server.close();
     store.close();

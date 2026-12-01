@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
-import { extname, join, normalize } from 'node:path';
+import { extname, join, normalize, sep } from 'node:path';
 import { SESSION_COOKIE_NAME } from '../store/config.mjs';
 import { HttpError, RateLimiter, fail } from '../store/crypto.mjs';
 import { parsePickupSms } from '../core/sms-parser.mjs';
@@ -88,10 +88,11 @@ export function createServer({
   scheduler,
   notifier,
   wsScreencast,
+  browserPool = null,
   publicDir,
   fetchImpl = fetch,
   now = Date.now,
-  version = '2.0.0',
+  version = '5.0.0',
 }) {
   const limiter = new RateLimiter(now);
   const sseClients = new Set();
@@ -192,6 +193,7 @@ export function createServer({
     }
 
     if (method === 'POST' && (path === '/v1/auth/logout' || path === '/v1/admin/logout')) {
+      config.logout(extractToken(req));
       return sendJson(res, 200, { ok: true }, { 'Set-Cookie': setSessionCookieHeader(req, '', 0) });
     }
 
@@ -389,6 +391,7 @@ export function createServer({
       requireAdmin(req);
       const id = decodeURIComponent(accMatch[1]);
       const out = store.deleteAccount(id);
+      browserPool?.removeProfile?.(id).catch(() => {});
       broadcast('accounts_changed', { reason: 'deleted', accountId: id });
       broadcast('parcels_changed', { reason: 'account_deleted', accountId: id });
       return sendJson(res, 200, out);
@@ -508,13 +511,17 @@ export function createServer({
       const body = await readJsonBody(req);
       const cors = { 'Access-Control-Allow-Origin': '*' };
       try {
-        const ingested = bookmarkletMgr.consumeIngest(body);
-        const saved = store.saveAccount({
-          platform: ingested.platform,
-          label: ingested.label,
-          cookie: ingested.cookie,
-          enabled: true,
-        });
+        const ingested = bookmarkletMgr.peekIngest(body);
+        const saved = store.saveAccount(
+          {
+            platform: ingested.platform,
+            label: ingested.label,
+            cookie: ingested.cookie,
+            enabled: true,
+          },
+          ingested.accountId || undefined,
+        );
+        bookmarkletMgr.markConsumed(ingested.token);
         broadcast('accounts_changed', { reason: 'bookmarklet', accountId: saved.id });
         scheduler.syncAccount(saved.id, { manual: true }).catch(() => {});
         return sendJson(res, 200, { ok: true, account: saved }, cors);
@@ -601,8 +608,10 @@ export function createServer({
 
   function serveStatic(req, res, url) {
     let relPath = url.pathname === '/' ? 'index.html' : url.pathname.replace(/^\/+/, '');
-    const resolved = normalize(join(publicDir, relPath));
-    if (!resolved.startsWith(normalize(publicDir))) {
+    const root = normalize(publicDir);
+    const rootPrefix = root.endsWith(sep) ? root : `${root}${sep}`;
+    const resolved = normalize(join(root, relPath));
+    if (resolved !== root && !resolved.startsWith(rootPrefix)) {
       res.writeHead(403);
       return res.end('Forbidden');
     }

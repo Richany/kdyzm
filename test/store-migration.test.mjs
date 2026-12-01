@@ -173,6 +173,16 @@ test('lossless v1 -> v2 SQLite migration creates backup and preserves credential
     assert.equal(imp.importedParcels, 2);
     assert.equal(store2.listParcels().length, 2);
     store2.close();
+
+    // Cross-ID picked preservation during backup import into a fresh store with an unpicked parcel
+    const store3 = new Store({ filename: ':memory:', key: encKey });
+    const existingOtherId = store3.addManualParcel({ waybillNo: 'SF9988776655443', carrier: '顺丰', pickupCode: '991122' });
+    assert.equal(existingOtherId.picked, false);
+    store3.importBackup(exported);
+    const mergedAfterImport = store3.parcel(existingOtherId.id);
+    assert.equal(mergedAfterImport.picked, true);
+    assert.equal(mergedAfterImport.status, 'picked');
+    store3.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

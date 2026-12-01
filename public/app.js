@@ -7,7 +7,7 @@ import { renderSettingsView } from './modules/settings-view.js';
 
 const state = {
   tab: 'parcels',
-  session: { initialized: true, authenticated: false, authMode: 'readonly', version: '2.0.0' },
+  session: { initialized: true, authenticated: false, authMode: 'readonly', version: '5.0.0' },
   parcels: [],
   accounts: [],
   filter: 'active',
@@ -78,7 +78,7 @@ function openAuthModal({ setupMode = false } = {}) {
 
 function updateChrome() {
   const verEl = document.getElementById('nav-version');
-  if (verEl) verEl.textContent = `v${state.session.version || '2.0.0'}`;
+  if (verEl) verEl.textContent = `v${state.session.version || '5.0.0'}`;
 
   const authBtn = document.getElementById('btn-auth-toggle');
   if (authBtn) {
@@ -111,9 +111,9 @@ function render() {
       state.filter = f;
       render();
     },
-    setSearch: (s) => {
+    setSearch: (s, { silent = false } = {}) => {
       state.search = s;
-      render();
+      if (!silent) render();
     },
     toggleGrouping: () => {
       state.groupByStation = !state.groupByStation;
@@ -140,28 +140,59 @@ function render() {
     },
     markPicked: async (id) => {
       if (!state.session.authenticated) return actions.requireAuthPrompt();
-      await apiFetch(`/v1/parcels/${encodeURIComponent(id)}`, { method: 'PATCH', body: { picked: true } });
-      await loadData();
-      showToast('已标记取件', {
-        actionLabel: '撤销',
-        onAction: async () => {
-          await apiFetch(`/v1/parcels/${encodeURIComponent(id)}`, { method: 'PATCH', body: { picked: false } });
-          await loadData();
-        },
-      });
+      try {
+        await apiFetch(`/v1/parcels/${encodeURIComponent(id)}`, { method: 'PATCH', body: { picked: true } });
+        await loadData();
+        showToast('已标记取件', {
+          actionLabel: '撤销',
+          onAction: async () => {
+            try {
+              await apiFetch(`/v1/parcels/${encodeURIComponent(id)}`, { method: 'PATCH', body: { picked: false } });
+              await loadData();
+            } catch (err) {
+              showToast(err.message);
+            }
+          },
+        });
+      } catch (err) {
+        showToast(err.message);
+      }
     },
     logout: async () => {
-      await apiFetch('/v1/auth/logout', { method: 'POST' });
-      await bootstrap();
+      try {
+        await apiFetch('/v1/auth/logout', { method: 'POST' });
+        await bootstrap();
+      } catch (err) {
+        showToast(err.message);
+      }
     },
   };
+
+  const active = document.activeElement;
+  const preserveSearchFocus = active?.id === 'parcel-search' && state.tab === 'parcels';
+  const selStart = preserveSearchFocus ? active.selectionStart : null;
+  const selEnd = preserveSearchFocus ? active.selectionEnd : null;
 
   if (state.tab === 'parcels') renderParcelsView(root, state, actions);
   else if (state.tab === 'accounts') renderAccountsView(root, state, actions);
   else renderSettingsView(root, state, actions);
+
+  if (preserveSearchFocus) {
+    const nextInput = document.getElementById('parcel-search');
+    if (nextInput) {
+      nextInput.focus();
+      if (selStart !== null && selEnd !== null) {
+        try {
+          nextInput.setSelectionRange(selStart, selEnd);
+        } catch {
+          // Ignore on unsupported input types
+        }
+      }
+    }
+  }
 }
 
-async function loadData() {
+async function loadData({ fromSse = false } = {}) {
   try {
     const parcelData = await apiFetch('/v1/parcels');
     state.parcels = parcelData.parcels || [];
@@ -175,6 +206,10 @@ async function loadData() {
       openAuthModal({ setupMode: !state.session.initialized });
     }
   }
+  if (fromSse && state.tab === 'settings') {
+    updateChrome();
+    return;
+  }
   render();
 }
 
@@ -182,7 +217,7 @@ function connectSse() {
   if (sse) sse.close();
   if (!state.session.initialized || (state.session.authMode === 'full' && !state.session.authenticated)) return;
   sse = new EventSource('/v1/events');
-  const onUpdate = () => loadData();
+  const onUpdate = () => loadData({ fromSse: true });
   sse.addEventListener('parcels_changed', onUpdate);
   sse.addEventListener('accounts_changed', onUpdate);
 }

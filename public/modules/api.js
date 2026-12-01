@@ -60,10 +60,34 @@ export function showToast(message, { actionLabel = '', onAction, duration = 4000
   setTimeout(() => el.remove(), duration);
 }
 
+function fallbackCopy(text) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.top = '-9999px';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  ta.setSelectionRange(0, ta.value.length);
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  }
+  ta.remove();
+  return ok;
+}
+
 export function copyText(text, label = '取件码') {
   if (!text) return;
-  navigator.clipboard?.writeText(text).then(
-    () => showToast(`已复制${label}：${text}`),
-    () => showToast(`${label}：${text}`),
-  );
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(text).then(
+      () => showToast(`已复制${label}`),
+      () => showToast(fallbackCopy(text) ? `已复制${label}` : `${label}：${text}`),
+    );
+    return;
+  }
+  showToast(fallbackCopy(text) ? `已复制${label}` : `${label}：${text}`);
 }

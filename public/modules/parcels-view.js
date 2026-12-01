@@ -68,7 +68,7 @@ export function openParcelDrawer(parcel, { session, onUpdated, requireAuthPrompt
           <button class="btn ${parcel.picked ? 'btn-soft' : 'btn-primary'}" id="drawer-toggle-picked" style="flex:1">
             ${parcel.picked ? '恢复为待取件' : '标记已取件'}
           </button>
-          <button class="btn btn-ghost" id="drawer-edit-note">编辑备注/码</button>
+          <button class="btn btn-ghost" id="drawer-edit-note">编辑备注</button>
           <button class="btn btn-ghost" id="drawer-delete" style="color:var(--red)">删除</button>
         </div>
         <h4 style="margin:6px 0 0;font-size:14px">物流轨迹</h4>
@@ -88,82 +88,74 @@ export function openParcelDrawer(parcel, { session, onUpdated, requireAuthPrompt
 
   root.querySelector('#drawer-toggle-picked').addEventListener('click', async () => {
     if (!session.authenticated) return requireAuthPrompt();
-    await apiFetch(`/v1/parcels/${encodeURIComponent(parcel.id)}`, {
-      method: 'PATCH',
-      body: { picked: !parcel.picked },
-    });
-    close();
-    onUpdated();
-    showToast(parcel.picked ? '已恢复到待取列表' : '已标记取件', {
-      actionLabel: '撤销',
-      onAction: async () => {
-        await apiFetch(`/v1/parcels/${encodeURIComponent(parcel.id)}`, {
-          method: 'PATCH',
-          body: { picked: parcel.picked },
-        });
-        onUpdated();
-      },
-    });
+    try {
+      await apiFetch(`/v1/parcels/${encodeURIComponent(parcel.id)}`, {
+        method: 'PATCH',
+        body: { picked: !parcel.picked },
+      });
+      close();
+      onUpdated();
+      showToast(parcel.picked ? '已恢复到待取列表' : '已标记取件', {
+        actionLabel: '撤销',
+        onAction: async () => {
+          try {
+            await apiFetch(`/v1/parcels/${encodeURIComponent(parcel.id)}`, {
+              method: 'PATCH',
+              body: { picked: parcel.picked },
+            });
+            onUpdated();
+          } catch (err) {
+            showToast(err.message);
+          }
+        },
+      });
+    } catch (err) {
+      showToast(err.message);
+    }
   });
 
   root.querySelector('#drawer-edit-note').addEventListener('click', async () => {
     if (!session.authenticated) return requireAuthPrompt();
     const note = window.prompt('输入包裹备注：', parcel.note || '');
     if (note === null) return;
-    await apiFetch(`/v1/parcels/${encodeURIComponent(parcel.id)}`, {
-      method: 'PATCH',
-      body: { note },
-    });
-    close();
-    onUpdated();
+    try {
+      await apiFetch(`/v1/parcels/${encodeURIComponent(parcel.id)}`, {
+        method: 'PATCH',
+        body: { note },
+      });
+      close();
+      onUpdated();
+    } catch (err) {
+      showToast(err.message);
+    }
   });
 
   root.querySelector('#drawer-delete').addEventListener('click', async () => {
     if (!session.authenticated) return requireAuthPrompt();
     if (!window.confirm('确认删除这条包裹记录吗？')) return;
-    await apiFetch(`/v1/parcels/${encodeURIComponent(parcel.id)}`, { method: 'DELETE' });
-    close();
-    onUpdated();
-    showToast('已删除包裹');
+    try {
+      await apiFetch(`/v1/parcels/${encodeURIComponent(parcel.id)}`, { method: 'DELETE' });
+      close();
+      onUpdated();
+      showToast('已删除包裹');
+    } catch (err) {
+      showToast(err.message);
+    }
   });
 }
 
-export function renderParcelsView(container, state, actions) {
-  const { parcels, accounts, filter, search, groupByStation, session } = state;
+function isArchivedParcel(p) {
+  return Boolean(p.picked || p.status === 'picked' || (p.status === 'signed' && !p.pickupCode));
+}
 
-  const activeParcels = parcels.filter((p) => !p.picked && p.status !== 'picked');
+export function renderParcelsView(container, state, actions) {
+  const { parcels, accounts, filter, groupByStation, session } = state;
+
+  const activeParcels = parcels.filter((p) => !isArchivedParcel(p));
   const arrivedCount = activeParcels.filter((p) => p.status === 'arrived' || p.pickupCode).length;
   const deliveringCount = activeParcels.filter((p) => p.status === 'delivering').length;
-  const transitCount = activeParcels.filter((p) => ['transit', 'pending'].includes(p.status)).length;
+  const transitCount = activeParcels.filter((p) => ['transit', 'pending'].includes(p.status) && !p.pickupCode).length;
   const expiredAccounts = (accounts || []).filter((a) => a.status === 'expired');
-
-  const query = search.trim().toLowerCase();
-  const visible = parcels.filter((p) => {
-    if (filter === 'arrived') {
-      if (p.picked || p.status === 'picked' || (p.status !== 'arrived' && !p.pickupCode)) return false;
-    } else if (filter === 'transit') {
-      if (p.picked || p.status === 'picked' || !['delivering', 'transit', 'pending'].includes(p.status) || p.pickupCode) return false;
-    } else if (filter === 'picked') {
-      if (!p.picked && p.status !== 'picked' && p.status !== 'signed') return false;
-    } else {
-      if (p.picked || p.status === 'picked') return false;
-    }
-    if (!query) return true;
-    return [p.pickupCode, p.waybillNo, p.productTitle, p.stationDisplay, p.station, p.carrierName, p.note]
-      .filter(Boolean)
-      .some((v) => String(v).toLowerCase().includes(query));
-  });
-
-  const groups = new Map();
-  if (groupByStation && filter !== 'picked') {
-    for (const p of visible) {
-      const key = p.stationDisplay || p.station || (p.status === 'delivering' ? '派送中' : '在途 / 未分配驿站');
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(p);
-    }
-  } else {
-    groups.set('', visible);
-  }
 
   const cardHtml = (p) => {
     const hrs = dwellHours(p);
@@ -248,14 +240,49 @@ export function renderParcelsView(container, state, actions) {
         <button class="pill-tab ${filter === 'picked' ? 'active' : ''}" data-filter="picked">已取归档</button>
       </div>
       <div class="row" style="flex:1;justify-content:flex-end">
-        <input class="input search-box" id="parcel-search" type="search" placeholder="搜索取件码 / 商品 / 驿站 / 单号" value="${escapeHtml(search)}">
+        <input class="input search-box" id="parcel-search" type="search" placeholder="搜索取件码 / 商品 / 驿站 / 单号" value="${escapeHtml(state.search)}">
         <button class="btn btn-sm ${groupByStation ? 'btn-soft' : ''}" id="btn-toggle-group">
           ${groupByStation ? '按驿站分组 ✓' : '平铺列表'}
         </button>
       </div>
     </section>
 
-    ${
+    <div id="parcel-list-region"></div>
+  `;
+
+  const renderListOnly = () => {
+    const region = container.querySelector('#parcel-list-region');
+    if (!region) return;
+    const query = (state.search || '').trim().toLowerCase();
+    const visible = parcels.filter((p) => {
+      const archived = isArchivedParcel(p);
+      if (filter === 'arrived') {
+        if (archived || (p.status !== 'arrived' && !p.pickupCode)) return false;
+      } else if (filter === 'transit') {
+        if (archived || !['delivering', 'transit', 'pending'].includes(p.status) || p.pickupCode) return false;
+      } else if (filter === 'picked') {
+        if (!archived) return false;
+      } else {
+        if (archived) return false;
+      }
+      if (!query) return true;
+      return [p.pickupCode, p.waybillNo, p.productTitle, p.stationDisplay, p.station, p.carrierName, p.note]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(query));
+    });
+
+    const groups = new Map();
+    if (groupByStation && filter !== 'picked') {
+      for (const p of visible) {
+        const key = p.stationDisplay || p.station || (p.status === 'delivering' ? '派送中' : '在途 / 未分配驿站');
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(p);
+      }
+    } else {
+      groups.set('', visible);
+    }
+
+    region.innerHTML =
       visible.length === 0
         ? `<div class="empty-state">
             <div style="font-size:28px;margin-bottom:8px">📭</div>
@@ -275,9 +302,31 @@ export function renderParcelsView(container, state, actions) {
             </section>
           `,
             )
-            .join('')
-    }
-  `;
+            .join('');
+
+    region.querySelectorAll('[data-copy-code]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        copyText(btn.dataset.copyCode);
+      });
+    });
+
+    region.querySelectorAll('[data-mark-picked]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        await actions.markPicked(btn.dataset.markPicked);
+      });
+    });
+
+    region.querySelectorAll('.parcel-card').forEach((card) => {
+      card.addEventListener('click', () => {
+        const p = parcels.find((item) => item.id === card.dataset.parcelId);
+        if (p) openParcelDrawer(p, { session, onUpdated: actions.reload, requireAuthPrompt: actions.requireAuthPrompt });
+      });
+    });
+  };
+
+  renderListOnly();
 
   container.querySelector('#btn-open-identity').addEventListener('click', actions.openIdentityModal);
   container.querySelector('#btn-open-quick-add').addEventListener('click', actions.openQuickAddModal);
@@ -289,27 +338,9 @@ export function renderParcelsView(container, state, actions) {
   });
 
   const searchInput = container.querySelector('#parcel-search');
-  searchInput.addEventListener('input', (e) => actions.setSearch(e.target.value));
+  searchInput.addEventListener('input', (e) => {
+    actions.setSearch(e.target.value, { silent: true });
+    renderListOnly();
+  });
   container.querySelector('#btn-toggle-group').addEventListener('click', actions.toggleGrouping);
-
-  container.querySelectorAll('[data-copy-code]').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      copyText(btn.dataset.copyCode);
-    });
-  });
-
-  container.querySelectorAll('[data-mark-picked]').forEach((btn) => {
-    btn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      await actions.markPicked(btn.dataset.markPicked);
-    });
-  });
-
-  container.querySelectorAll('.parcel-card').forEach((card) => {
-    card.addEventListener('click', () => {
-      const p = parcels.find((item) => item.id === card.dataset.parcelId);
-      if (p) openParcelDrawer(p, { session, onUpdated: actions.reload, requireAuthPrompt: actions.requireAuthPrompt });
-    });
-  });
 }

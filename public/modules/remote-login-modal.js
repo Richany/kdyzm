@@ -99,6 +99,9 @@ export function openRemoteLoginModal({ platform, accountId = '', label = '', onS
     { passive: false },
   );
   canvas.addEventListener('keydown', (e) => {
+    if (['Backspace', 'Tab', 'Enter', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Escape', ' '].includes(e.key)) {
+      e.preventDefault();
+    }
     if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) {
       sendWs({ type: 'insertText', text: e.key });
     } else {
@@ -106,22 +109,35 @@ export function openRemoteLoginModal({ platform, accountId = '', label = '', onS
     }
   });
 
-  root.querySelector('#rl-send-text').addEventListener('click', () => {
+  const sendInputText = () => {
     const input = root.querySelector('#rl-text');
     if (input.value) {
       sendWs({ type: 'insertText', text: input.value });
       input.value = '';
+    }
+  };
+  root.querySelector('#rl-send-text').addEventListener('click', sendInputText);
+  root.querySelector('#rl-text').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      sendInputText();
     }
   });
   root.querySelector('#rl-capture').addEventListener('click', () => sendWs({ type: 'captureNow' }));
 
   (async () => {
     try {
-      sessionInfo = await apiFetch('/v1/auth/browser/start', {
+      const started = await apiFetch('/v1/auth/browser/start', {
         method: 'POST',
         body: { platform, accountId, label },
       });
-      if (closed) return;
+      if (closed) {
+        if (started?.sessionId) {
+          apiFetch(`/v1/auth/browser/${encodeURIComponent(started.sessionId)}`, { method: 'DELETE' }).catch(() => {});
+        }
+        return;
+      }
+      sessionInfo = started;
 
       canvas.width = sessionInfo.viewport.width;
       canvas.height = sessionInfo.viewport.height;
@@ -145,13 +161,12 @@ export function openRemoteLoginModal({ platform, accountId = '', label = '', onS
         if (typeof event.data === 'string') {
           const msg = JSON.parse(event.data);
           if (msg.type === 'done') {
+            closed = true;
             showToast('账号授权成功！已自动开始同步');
-            const sid = sessionInfo.sessionId;
             sessionInfo = null; // Already finalized server-side
             ws?.close();
             root.innerHTML = '';
             onSuccess?.(msg.account);
-            void sid;
           } else if (msg.type === 'expired' || msg.type === 'error' || msg.type === 'notice') {
             statusEl.textContent = msg.message;
             showToast(msg.message);

@@ -197,7 +197,13 @@ export function createScheduler({
       if (stopped) break;
       // 1. Check scheduled sync due (respect adaptive interval & cooldown, skip expired accounts)
       if (acc.status !== 'expired') {
-        const dueAt = Math.min(acc.nextSyncAt || 0, (acc.lastAttemptAt || 0) + adaptiveMin * 60_000);
+        const adaptiveDue = (acc.lastAttemptAt || 0) + adaptiveMin * 60_000;
+        const dueAt =
+          acc.consecutiveFailures > 0 && acc.nextSyncAt > 0
+            ? acc.nextSyncAt
+            : acc.nextSyncAt > 0
+              ? Math.min(acc.nextSyncAt, adaptiveDue)
+              : adaptiveDue;
         if (!acc.lastAttemptAt || t >= dueAt) {
           await syncAccount(acc.id, { manual: false });
           continue;
@@ -272,7 +278,20 @@ export function createScheduler({
       else if (platform === 'pdd') result = await fetchPddIdentityCode(cookie, { fetchImpl, now, onCookieRefresh });
       else result = await fetchJdIdentityCode(account.id, cookie, { browserPool, now });
 
-      const entry = { ...result, accountId: account.id, accountLabel: account.label };
+      if (result.refreshedCookie && result.refreshedCookie !== cookie) {
+        store.refreshCookieInPlace(account.id, result.refreshedCookie);
+      }
+
+      const entry = {
+        platform: result.platform || platform,
+        code: result.code || '',
+        qrDataUrl: result.qrDataUrl || '',
+        ...(result.barcodeSvg ? { barcodeSvg: result.barcodeSvg } : {}),
+        detail: result.detail || '',
+        expiresAt: result.expiresAt,
+        accountId: account.id,
+        accountLabel: account.label,
+      };
       identityCache.set(cacheKey, entry);
       return entry;
     } catch (err) {

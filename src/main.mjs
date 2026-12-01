@@ -61,6 +61,7 @@ server = createServer({
   scheduler,
   notifier,
   wsScreencast,
+  browserPool,
   publicDir: join(rootDir, 'public'),
   version: pkg.version,
 });

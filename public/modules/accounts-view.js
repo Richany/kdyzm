@@ -1,4 +1,4 @@
-import { apiFetch, escapeHtml, formatTimeAgo, showToast } from './api.js';
+import { apiFetch, copyText, escapeHtml, formatTimeAgo, showToast } from './api.js';
 import { openRemoteLoginModal } from './remote-login-modal.js';
 
 const PLATFORM_META = {
@@ -232,7 +232,7 @@ function openMiPhonesModal(account, onUpdated) {
   renderList().catch((err) => showToast(err.message));
 }
 
-function openBookmarkletModal({ platform, label, onSuccess }) {
+function openBookmarkletModal({ platform, label, accountId = '', onSuccess }) {
   const root = document.getElementById('modal-root');
   const close = () => {
     root.innerHTML = '';
@@ -256,7 +256,7 @@ function openBookmarkletModal({ platform, label, onSuccess }) {
   root.querySelector('#bm-bg').addEventListener('click', (e) => {
     if (e.target.id === 'bm-bg') close();
   });
-  apiFetch('/v1/auth/bookmarklet/token', { method: 'POST', body: { platform, label } })
+  apiFetch('/v1/auth/bookmarklet/token', { method: 'POST', body: { platform, label, accountId } })
     .then((res) => {
       const box = root.querySelector('#bm-content');
       if (!box) return;
@@ -267,10 +267,7 @@ function openBookmarkletModal({ platform, label, onSuccess }) {
         </div>
         <textarea class="textarea mono" readonly style="font-size:11.5px">${escapeHtml(res.snippet)}</textarea>
       `;
-      box.querySelector('#bm-copy').addEventListener('click', () => {
-        navigator.clipboard?.writeText(res.snippet);
-        showToast('已复制书签脚本');
-      });
+      box.querySelector('#bm-copy').addEventListener('click', () => copyText(res.snippet, '书签脚本'));
     })
     .catch((err) => {
       const box = root.querySelector('#bm-content');
@@ -377,7 +374,7 @@ export function openAddAccountModal({ accounts = [], initialPlatform = 'cainiao'
     });
 
     root.querySelector('#act-bookmarklet')?.addEventListener('click', () => {
-      openBookmarkletModal({ platform, label: getLabel(), onSuccess });
+      openBookmarkletModal({ platform, label: getLabel(), accountId: initialAccountId, onSuccess });
     });
 
     root.querySelector('#act-raw-save')?.addEventListener('click', async () => {

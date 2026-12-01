@@ -323,6 +323,12 @@ export class AdminConfiguration {
     return { token, expiresAt };
   }
 
+  logout(token) {
+    if (typeof token === 'string' && token) {
+      this.sessions.delete(hash(token));
+    }
+  }
+
   authenticate(token, cookieHeader = '') {
     this.requireInitialized();
     if (typeof token === 'string' && token && token.length <= 4096) {

@@ -258,29 +258,51 @@ export function renderSettingsView(container, state, actions) {
   }
 
   container.querySelector('#btn-clear-logs').addEventListener('click', async () => {
-    await apiFetch('/v1/logs', { method: 'DELETE' });
-    loadLogs();
+    try {
+      await apiFetch('/v1/logs', { method: 'DELETE' });
+      loadLogs();
+    } catch (err) {
+      showToast(err.message);
+    }
   });
 
   container.querySelector('#opt-autosync').addEventListener('change', async (e) => {
-    await apiFetch('/v1/settings', { method: 'PATCH', body: { autoSyncEnabled: e.target.checked } });
-    session.autoSyncEnabled = e.target.checked;
-    showToast('已保存自动同步开关');
+    const prev = !e.target.checked;
+    try {
+      await apiFetch('/v1/settings', { method: 'PATCH', body: { autoSyncEnabled: e.target.checked } });
+      session.autoSyncEnabled = e.target.checked;
+      showToast('已保存自动同步开关');
+    } catch (err) {
+      e.target.checked = prev;
+      showToast(err.message);
+    }
   });
   container.querySelector('#opt-pub-id').addEventListener('change', async (e) => {
-    await apiFetch('/v1/settings', { method: 'PATCH', body: { publicIdentityCodes: e.target.checked } });
-    session.publicIdentityCodes = e.target.checked;
-    showToast('已保存身份码权限设置');
+    const prev = !e.target.checked;
+    try {
+      await apiFetch('/v1/settings', { method: 'PATCH', body: { publicIdentityCodes: e.target.checked } });
+      session.publicIdentityCodes = e.target.checked;
+      showToast('已保存身份码权限设置');
+    } catch (err) {
+      e.target.checked = prev;
+      showToast(err.message);
+    }
   });
 
   container.querySelector('#btn-export-backup').addEventListener('click', async () => {
-    const data = await apiFetch('/v1/backup/export');
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `kdyzm-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    showToast('已导出备份文件');
+    try {
+      const data = await apiFetch('/v1/backup/export');
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const href = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = href;
+      a.download = `kdyzm-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(href), 1000);
+      showToast('已导出备份文件');
+    } catch (err) {
+      showToast(err.message);
+    }
   });
 
   container.querySelector('#inp-import-backup').addEventListener('change', async (e) => {

@@ -183,122 +183,130 @@ export function createWsScreencastManager({ store, browserPool, onAccountSaved, 
     if (sessions.size >= 4) fail(429, 'TOO_MANY_SESSIONS', '同时进行的远程登录过多，请先关闭旧窗口');
 
     const resolvedId = accountId || randomUUID();
+    if (cfg.persistentProfile && browserPool?.isLocked(resolvedId)) {
+      fail(409, 'ACCOUNT_BUSY', '该账号正在后台同步中，请稍候几秒再试');
+    }
     const sessionId = randomUUID();
     const wsTicket = randomBytes(24).toString('base64url');
     const finalLabel = String(label || '').trim() || store.account(resolvedId)?.label || cfg.label;
 
     const { chromium } = await import('playwright-core');
-    let browserOrContext;
-    let context;
+    let browserOrContext = null;
+    let context = null;
 
-    if (cfg.persistentProfile && browserPool) {
-      const profileDir = browserPool.ensureProfilePath(resolvedId);
-      context = await chromium.launchPersistentContext(profileDir, {
-        executablePath,
-        headless: true,
-        args: CHROMIUM_LAUNCH_ARGS,
-        viewport: cfg.viewport,
-        userAgent: cfg.userAgent,
-        locale: 'zh-CN',
-        timezoneId: 'Asia/Shanghai',
-      });
-      browserOrContext = context;
-    } else {
-      const browser = await chromium.launch({
-        executablePath,
-        headless: true,
-        args: CHROMIUM_LAUNCH_ARGS,
-      });
-      context = await browser.newContext({
-        viewport: cfg.viewport,
-        userAgent: cfg.userAgent,
-        locale: 'zh-CN',
-        timezoneId: 'Asia/Shanghai',
-      });
-      browserOrContext = browser;
-    }
-
-    const page = context.pages()[0] || (await context.newPage());
-    // Enforce strict domain allowlist inside interactive login browser
-    await page.route('**/*', (route) => {
-      const rawUrl = route.request().url();
-      if (rawUrl.startsWith('data:') || rawUrl.startsWith('blob:') || rawUrl === 'about:blank') {
-        return route.continue();
+    try {
+      if (cfg.persistentProfile && browserPool) {
+        const profileDir = browserPool.ensureProfilePath(resolvedId);
+        context = await chromium.launchPersistentContext(profileDir, {
+          executablePath,
+          headless: true,
+          args: CHROMIUM_LAUNCH_ARGS,
+          viewport: cfg.viewport,
+          userAgent: cfg.userAgent,
+          locale: 'zh-CN',
+          timezoneId: 'Asia/Shanghai',
+        });
+        browserOrContext = context;
+      } else {
+        const browser = await chromium.launch({
+          executablePath,
+          headless: true,
+          args: CHROMIUM_LAUNCH_ARGS,
+        });
+        context = await browser.newContext({
+          viewport: cfg.viewport,
+          userAgent: cfg.userAgent,
+          locale: 'zh-CN',
+          timezoneId: 'Asia/Shanghai',
+        });
+        browserOrContext = browser;
       }
-      try {
-        const u = new URL(rawUrl);
-        if (u.protocol === 'https:' && cfg.allowedHosts.test(u.hostname)) return route.continue();
-      } catch {
-        // Block invalid URL
-      }
-      return route.abort();
-    });
 
-    const entryUrl = platform === 'mi' ? await miResolveLoginUrl() : cfg.loginUrl;
-    await page.goto(entryUrl, { waitUntil: 'domcontentloaded', timeout: 25_000 }).catch(() => {});
-
-    if (cfg.autoTapText) {
-      setTimeout(() => safeDomClickByText(page, [cfg.autoTapText]).catch(() => {}), 900);
-    }
-
-    const cdp = await context.newCDPSession(page);
-    const session = {
-      id: sessionId,
-      wsTicket,
-      platform,
-      accountId: resolvedId,
-      label: finalLabel,
-      cfg,
-      browserOrContext,
-      context,
-      page,
-      cdp,
-      clients: new Set(),
-      completed: false,
-      lastActiveAt: now(),
-      pointerDown: false,
-    };
-
-    cdp.on('Page.screencastFrame', async ({ data, sessionId: frameId }) => {
-      try {
-        await cdp.send('Page.screencastFrameAck', { sessionId: frameId });
-      } catch {
-        // Session closing
-      }
-      const buf = Buffer.from(data, 'base64');
-      for (const client of session.clients) {
-        if (client.readyState === 1 && client.bufferedAmount < 512_000) {
-          client.send(buf, { binary: true });
+      const page = context.pages()[0] || (await context.newPage());
+      // Enforce strict domain allowlist inside interactive login browser
+      await page.route('**/*', (route) => {
+        const rawUrl = route.request().url();
+        if (rawUrl.startsWith('data:') || rawUrl.startsWith('blob:') || rawUrl === 'about:blank') {
+          return route.continue();
         }
+        try {
+          const u = new URL(rawUrl);
+          if (u.protocol === 'https:' && cfg.allowedHosts.test(u.hostname)) return route.continue();
+        } catch {
+          // Block invalid URL
+        }
+        return route.abort();
+      });
+
+      const entryUrl = platform === 'mi' ? await miResolveLoginUrl() : cfg.loginUrl;
+      await page.goto(entryUrl, { waitUntil: 'domcontentloaded', timeout: 25_000 }).catch(() => {});
+
+      if (cfg.autoTapText) {
+        setTimeout(() => safeDomClickByText(page, [cfg.autoTapText]).catch(() => {}), 900);
       }
-    });
 
-    await cdp.send('Page.startScreencast', {
-      format: 'jpeg',
-      quality: 72,
-      maxWidth: cfg.viewport.width,
-      maxHeight: cfg.viewport.height,
-      everyNthFrame: 1,
-    });
+      const cdp = await context.newCDPSession(page);
+      const session = {
+        id: sessionId,
+        wsTicket,
+        platform,
+        accountId: resolvedId,
+        label: finalLabel,
+        cfg,
+        browserOrContext,
+        context,
+        page,
+        cdp,
+        clients: new Set(),
+        completed: false,
+        lastActiveAt: now(),
+        pointerDown: false,
+      };
 
-    session.pollTimer = setInterval(() => inspectCookies(session), 1200);
-    session.idleTimer = setInterval(() => {
-      if (now() - session.lastActiveAt > SESSION_IDLE_TIMEOUT) {
-        broadcastJson(session, { type: 'expired', message: '登录窗口已超时关闭' });
-        closeSession(session.id);
-      }
-    }, 10_000);
+      cdp.on('Page.screencastFrame', async ({ data, sessionId: frameId }) => {
+        try {
+          await cdp.send('Page.screencastFrameAck', { sessionId: frameId });
+        } catch {
+          // Session closing
+        }
+        const buf = Buffer.from(data, 'base64');
+        for (const client of session.clients) {
+          if (client.readyState === 1 && client.bufferedAmount < 512_000) {
+            client.send(buf, { binary: true });
+          }
+        }
+      });
 
-    sessions.set(sessionId, session);
-    return {
-      sessionId,
-      wsTicket,
-      platform,
-      label: finalLabel,
-      viewport: cfg.viewport,
-      shortcuts: cfg.shortcuts,
-      url: page.url(),
-    };
+      await cdp.send('Page.startScreencast', {
+        format: 'jpeg',
+        quality: 72,
+        maxWidth: cfg.viewport.width,
+        maxHeight: cfg.viewport.height,
+        everyNthFrame: 1,
+      });
+
+      session.pollTimer = setInterval(() => inspectCookies(session), 1200);
+      session.idleTimer = setInterval(() => {
+        if (now() - session.lastActiveAt > SESSION_IDLE_TIMEOUT) {
+          broadcastJson(session, { type: 'expired', message: '登录窗口已超时关闭' });
+          closeSession(session.id);
+        }
+      }, 10_000);
+
+      sessions.set(sessionId, session);
+      return {
+        sessionId,
+        wsTicket,
+        platform,
+        label: finalLabel,
+        viewport: cfg.viewport,
+        shortcuts: cfg.shortcuts,
+        url: page.url(),
+      };
+    } catch (err) {
+      await browserOrContext?.close().catch(() => {});
+      throw err;
+    }
   }
 
   async function handleClientInput(session, msg) {

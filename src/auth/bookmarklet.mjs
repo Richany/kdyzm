@@ -23,13 +23,14 @@ export function createBookmarkletManager({ now = Date.now } = {}) {
     }
   }
 
-  function issueToken({ platform = 'taobao', label = '', serverOrigin = '' } = {}) {
+  function issueToken({ platform = 'taobao', label = '', accountId = '', serverOrigin = '' } = {}) {
     sweep();
     const token = randomBytes(24).toString('base64url');
     const createdAt = now();
     tokens.set(token, {
       platform,
       label: String(label || '').trim(),
+      accountId: String(accountId || '').trim(),
       createdAt,
       expiresAt: createdAt + TOKEN_TTL,
     });
@@ -44,9 +45,10 @@ export function createBookmarkletManager({ now = Date.now } = {}) {
     };
   }
 
-  function consumeIngest({ token, cookie, host = '', platform: requestedPlatform, label }) {
+  function peekIngest({ token, cookie, host = '', platform: requestedPlatform, label }) {
     sweep();
-    const entry = tokens.get(String(token || ''));
+    const tokenKey = String(token || '');
+    const entry = tokens.get(tokenKey);
     if (!entry) {
       fail(401, 'BOOKMARKLET_INVALID', '书签同步口令已过期或已使用，请在看板重新生成');
     }
@@ -62,13 +64,24 @@ export function createBookmarkletManager({ now = Date.now } = {}) {
       fail(400, 'INVALID_COOKIE', '未读取到有效 Cookie（注意：某些 HttpOnly 字段若缺失请改用内置扫码或远程浏览器）');
     }
 
-    tokens.delete(String(token));
     return {
+      token: tokenKey,
       platform,
+      accountId: entry.accountId || '',
       label: String(label || entry.label || '').trim() || `${platform} 书签同步`,
       cookie: cookie.trim(),
     };
   }
 
-  return { issueToken, consumeIngest };
+  function markConsumed(token) {
+    tokens.delete(String(token || ''));
+  }
+
+  function consumeIngest(input) {
+    const out = peekIngest(input);
+    markConsumed(out.token);
+    return out;
+  }
+
+  return { issueToken, peekIngest, markConsumed, consumeIngest };
 }

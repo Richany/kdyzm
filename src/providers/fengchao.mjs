@@ -3,10 +3,12 @@ import { fail } from '../store/crypto.mjs';
 import { CollectorError, normalizeIncomingRecord } from './registry.mjs';
 
 const FENGCHAO_HOST = 'https://consumer.fcbox.com';
-const FENGCHAO_OP_CODE = '0102001';
-const FENGCHAO_APP_ID = 'consumer';
-const FENGCHAO_CLIENT_VERSION = '6.6.0';
-const FENGCHAO_UA = 'Dalvik/2.1.0 (Linux; U; Android 14; Pixel 8 Build/AP2A.240805.005)';
+const FENGCHAO_OP_CODE = '30b2718363204beeae98b7d03a75c3a4';
+const CHALLENGE_TTL = 10 * 60_000;
+
+function androidUa(now) {
+  return `channel=xiaomi,ip=,os=15,deviceType=2211133C,platform=Android,resolution=1080*2296,versionCode=6007000,versionName=6.7.0,timestamp=${now()}`;
+}
 
 const asText = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
 const md5Hex = (text) => createHash('md5').update(String(text), 'utf8').digest('hex');
@@ -46,32 +48,21 @@ export function maskPhone(phone) {
 
 async function fcRequest(path, params, { fetchImpl = fetch, method = 'GET', token = '', now = Date.now } = {}) {
   const url = new URL(path, FENGCHAO_HOST);
+  for (const [k, v] of Object.entries(params || {})) {
+    if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
+  }
   const headers = {
-    'User-Agent': FENGCHAO_UA,
-    Accept: 'application/json',
+    'User-Agent': androidUa(now),
+    Accept: 'application/json, text/plain, */*',
     'Accept-Language': 'zh-CN,zh;q=0.9',
-    timestamp: String(now()),
-    appid: FENGCHAO_APP_ID,
-    version: FENGCHAO_CLIENT_VERSION,
   };
   if (token) headers.Authorization = token;
-
-  let body;
-  if (method === 'GET') {
-    for (const [k, v] of Object.entries(params || {})) {
-      if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
-    }
-  } else {
-    headers['Content-Type'] = 'application/json;charset=UTF-8';
-    body = JSON.stringify(params || {});
-  }
 
   const resp = await fetchImpl(url.toString(), {
     method,
     redirect: 'error',
     signal: AbortSignal.timeout(20_000),
     headers,
-    body,
   });
   const text = await resp.text();
   let parsed = {};
@@ -109,25 +100,34 @@ export function createFengchaoAuth({ fetchImpl = fetch, now = Date.now } = {}) {
       fail(429, 'RATE_LIMITED', `验证码发送太频繁，请在 ${wait} 秒后再试`);
     }
 
-    const check = await fcRequest(
-      '/v1/account/secureCheckMobile',
-      { mobile, nationCode: '86', channel: '0', type: '1', opCode: FENGCHAO_OP_CODE },
-      { fetchImpl, method: 'GET', now },
-    );
+    const baseParams = { mobile, type: '11', opCode: FENGCHAO_OP_CODE, nationCode: '86' };
+    const check = await fcRequest('/v1/account/secureCheckMobile', baseParams, { fetchImpl, method: 'GET', now });
 
     const data = check.body?.data;
-    if (!isFcSuccess(check.body) || !data?.pubKey || !data?.requestCode || !data?.ip) {
+    if (!isFcSuccess(check.body) || !data || typeof data !== 'object') {
       const msg = asText(check.body?.msg) || '丰巢预检失败';
       fail(502, 'FENGCHAO_CHECK_FAILED', `丰巢手机号校验失败：${msg.slice(0, 80)}`);
     }
+    if (data.needSliderCode === true || String(data.needSliderCode) === 'true') {
+      fail(409, 'FENGCHAO_SLIDER_REQUIRED', '丰巢要求滑块验证，请先在丰巢官方 App / 小程序完成一次验证后重试');
+    }
 
+    const order = asText(data.keyOrder).split(',').filter(Boolean).slice(0, 5);
+    const assembledPubKey = order.map((idx) => asText(data[`key${idx}`])).join('');
+    const pubKey = assembledPubKey || asText(data.pubKey);
+    const ip = asText(data.clientIp || data.ip);
+    const requestCode = asText(data.requestCode);
     const timestamp = asText(data.timestamp) || String(now());
-    const signPlain = `86${mobile}${md5Hex(`86${mobile}${timestamp}${data.ip}${data.requestCode}${FENGCHAO_OP_CODE}`)}`;
-    const sign = fengchaoRsaSign(signPlain, data.pubKey);
+    if (pubKey.length < 100 || !requestCode || !ip) {
+      fail(502, 'FENGCHAO_CHECK_FAILED', '丰巢公钥或校验参数不完整，请稍后重试');
+    }
+
+    const signPlain = `86${mobile}${md5Hex(`86${mobile}11${timestamp}${ip}${requestCode}${FENGCHAO_OP_CODE}`)}`;
+    const sign = fengchaoRsaSign(signPlain, pubKey);
 
     const sent = await fcRequest(
       '/v1/account/secureSendCode',
-      { mobile, channel: '0', type: '1', nationCode: '86', opCode: FENGCHAO_OP_CODE, sign },
+      { ...baseParams, sliderTicket: '', sliderRandstr: '', sign },
       { fetchImpl, method: 'POST', now },
     );
     if (!isFcSuccess(sent.body)) {
@@ -137,12 +137,12 @@ export function createFengchaoAuth({ fetchImpl = fetch, now = Date.now } = {}) {
 
     pending.set(mobile, {
       mobile,
-      pubKey: data.pubKey,
-      requestCode: data.requestCode,
-      ip: data.ip,
+      pubKey,
+      requestCode,
+      ip,
       timestamp,
       sentAt: now(),
-      expiresAt: now() + 5 * 60_000,
+      expiresAt: now() + CHALLENGE_TTL,
     });
     return { sent: true, maskedMobile: maskPhone(mobile) };
   }

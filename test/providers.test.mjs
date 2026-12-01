@@ -86,25 +86,44 @@ test('Fengchao sends code, logs in, and parses cabinets', async () => {
   const { generateKeyPairSync } = await import('node:crypto');
   const { publicKey } = generateKeyPairSync('rsa', { modulusLength: 1024 });
   const spkiDer = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+  const chunkLen = Math.ceil(spkiDer.length / 5);
+  const chunks = Array.from({ length: 5 }, (_, i) => spkiDer.slice(i * chunkLen, (i + 1) * chunkLen));
+  const seenUrls = [];
 
-  const mockFetch = async (url) => {
-    const u = String(url);
-    if (u.includes('secureCheckMobile')) {
+  const mockFetch = async (url, init) => {
+    const u = new URL(String(url));
+    seenUrls.push({ pathname: u.pathname, params: Object.fromEntries(u.searchParams.entries()), method: init?.method });
+    if (u.pathname.includes('secureCheckMobile')) {
       return new Response(
-        JSON.stringify({ code: '150100000', data: { pubKey: spkiDer, requestCode: 'req1', ip: '1.2.3.4', timestamp: '123456' } }),
+        JSON.stringify({
+          code: '150100000',
+          msg: '操作成功',
+          data: {
+            key1: chunks[2],
+            key2: chunks[0],
+            key3: chunks[4],
+            key4: chunks[1],
+            key5: chunks[3],
+            keyOrder: '2,4,1,5,3',
+            requestCode: 'req1',
+            clientIp: '1.2.3.4',
+            timestamp: '123456',
+            needSliderCode: false,
+          },
+        }),
         { status: 200 },
       );
     }
-    if (u.includes('secureSendCode')) {
+    if (u.pathname.includes('secureSendCode')) {
       return new Response(JSON.stringify({ code: '0', success: true }), { status: 200 });
     }
-    if (u.includes('secureLoginByPhone')) {
+    if (u.pathname.includes('secureLoginByPhone')) {
       return new Response(JSON.stringify({ code: '0' }), {
         status: 200,
         headers: { authorization: 'Bearer fc_tok_xyz' },
       });
     }
-    if (u.includes('queryWaitPick')) {
+    if (u.pathname.includes('queryWaitPick')) {
       return new Response(
         JSON.stringify({
           code: '0',
@@ -127,6 +146,18 @@ test('Fengchao sends code, logs in, and parses cabinets', async () => {
   const sent = await auth.sendCode('13800138000');
   assert.equal(sent.maskedMobile, '138****8000');
   const logged = await auth.login('13800138000', '123456');
+
+  const sendReq = seenUrls.find((r) => r.pathname.endsWith('/secureSendCode'));
+  assert.equal(sendReq.method, 'POST');
+  assert.equal(sendReq.params.opCode, '30b2718363204beeae98b7d03a75c3a4');
+  assert.equal(sendReq.params.type, '11');
+  assert.ok(sendReq.params.sign.length > 20);
+
+  const loginReq = seenUrls.find((r) => r.pathname.endsWith('/secureLoginByPhone'));
+  assert.equal(loginReq.method, 'POST');
+  assert.equal(loginReq.params.opCode, '30b2718363204beeae98b7d03a75c3a4');
+  assert.equal(loginReq.params.verifyCode, '123456');
+  assert.ok(loginReq.params.sign.length > 20);
 
   const res = await collectFengchao(logged.credential, { fetchImpl: mockFetch, now: () => 1700000100000 });
   assert.equal(res.parcels.length, 1);

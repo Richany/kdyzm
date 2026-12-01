@@ -48,6 +48,10 @@
   - 根因：小米接口 `verca.xpa.assistant.miui.com` 仅 URL 路径使用 `AES-128-ECB`，POST Body 与响应 `data` 使用的是 `AES-128-CBC`（IV `0102030405060708`），且 `miPost` 误用 `Content-Type: text/plain; charset=utf-8`（引发 `HTTP 500`）并对 `serviceToken` 做了 URL 编码；同时 `wrapSignal` 缺失合法设备信号导致 `MISMATCH_PARAM`，且 `collectMi` 漏映射 `name` / `details` / `state` / `stateNum`。
   - 改动：`src/providers/mi.mjs` 新增 `miAesCbcEncrypt` / `miAesCbcDecrypt` 修复 Body 与响应 `data` 加解密，改用 `application/json` 与原始 Cookie，补齐 HyperOS/MIUI 信号与 `expressList` 字段兼容；`test/providers.test.mjs` 新增回归测试。
   - 验证：`npm test` **21/21 全绿**；重建并部署 `kdyzm:v5-local` 至 `ark`，容器内只读实测 `collectMi` 返回 `ok: true`、`parcelCount: 8`（`arrived: 1, transit: 2, signed: 5`）、`hasCarriers: 8`、`traceTotal: 29`、`warnings: []`。
+- [x] **Step 13（丰巢短信登录分片公钥与接口协议修复）**：
+  - 根因：丰巢 `/v1/account/secureCheckMobile` 返回 `code: 150100000, msg: "操作成功"`，携带分片公钥 `key1..key5` + `keyOrder` 与 `clientIp`（而非整段 `pubKey` / `ip`）；同时 `FENGCHAO_OP_CODE`、`type: '11'`、Android UA 及 POST query 传参均与真实协议不符，导致误报「丰巢手机号校验失败：操作成功」。
+  - 改动：`src/providers/fengchao.mjs` 按 `keyOrder` 拼接分片公钥并读取 `clientIp`、`needSliderCode`，同步修正 `FENGCHAO_OP_CODE`、Android `User-Agent` 及 URL query 传参；`test/providers.test.mjs` 更新分片公钥与签名参数单测。
+  - 验证：`npm test` **21/21 全绿**；重建并部署 `kdyzm:v5-local` 至 `ark`，容器内实测真实 `secureCheckMobile` 挑战拉取与 `fengchaoRsaSign` 签名生成全部通过（未实际触发短信下发）。
 
 ## 验收与发布状态
 - [x] 自动化测试（21/21）、依赖安全审计、CI 容器烟测、`ark` NAS v5.0.0 实机与浏览器验收全部完成。

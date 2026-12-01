@@ -27,7 +27,9 @@ function firstText(obj, keys) {
 
 function checkPddErrorCode(payload, status = 200) {
   const code = asText(payload?.error_code);
-  if (code === '40001') {
+  const msg = asText(payload?.error_msg || payload?.errorMsg);
+  const isNonAuth40001 = code === '40001' && status === 200 && /轨迹|不存在|未查|参数|单号/.test(msg);
+  if (code === '40001' && !isNonAuth40001) {
     throw new CollectorError('ACCOUNT_EXPIRED', '拼多多登录态已失效（40001，可能被官方 App 挤下线）', {
       safeReason: 'pdd_session_revoked',
     });
@@ -83,7 +85,7 @@ async function pddStationApi(session, path, { body = null, referer = 'https://m.
   return parsed;
 }
 
-async function fetchPddStationTrack(session, { mailNo, orderSn, shippingId }) {
+async function fetchPddStationTrack(session, { mailNo, orderSn, shippingId, sourceType }) {
   let payload = {};
   if (orderSn || shippingId) {
     try {
@@ -92,6 +94,8 @@ async function fetchPddStationTrack(session, { mailNo, orderSn, shippingId }) {
         ...(shippingId ? { shipping_id: shippingId } : {}),
         ...(mailNo ? { tracking_number: mailNo } : {}),
         entry_source: 9,
+        query_type: 1,
+        ...(Number(sourceType) ? { source_type: Number(sourceType) } : {}),
       };
       payload = await pddStationApi(session, '/api/express/dsd/trackbox/shipping/track', {
         body,
@@ -101,11 +105,12 @@ async function fetchPddStationTrack(session, { mailNo, orderSn, shippingId }) {
       if (err?.code === 'ACCOUNT_EXPIRED') throw err;
     }
   }
-  if (!Object.keys(asObj(payload.result || payload.shipping)).length && mailNo) {
+  if (!asList(payload?.shipping?.traces).length && !asList(payload?.result?.traces).length && mailNo) {
     try {
+      const qs = new URLSearchParams({ tracking_number: mailNo, entry_source: '9' });
       payload = await pddStationApi(
         session,
-        `/api/express_trackbox/shipping/track?tracking_number=${encodeURIComponent(mailNo)}`,
+        `/api/express/shipping/track?${qs}`,
         { referer: `https://m.pinduoduo.net/mdkd/detail?tracking_number=${encodeURIComponent(mailNo)}` },
       );
     } catch (err) {
@@ -113,11 +118,11 @@ async function fetchPddStationTrack(session, { mailNo, orderSn, shippingId }) {
     }
   }
 
-  const root = asObj(payload.result || payload.shipping || payload);
+  const root = asObj(payload.shipping || payload.result || payload);
   const rawTraces = asList(root.traces).length ? asList(root.traces) : asList(root.trace_list);
   const events = normalizeTraceEvents(
     rawTraces.map((t) => ({
-      time: t?.time || t?.op_time,
+      time: t?.timestamp || t?.time_stamp || t?.timeStamp || t?.time || t?.op_time || t?.display_time || t?.displayTime,
       description: firstText(t, ['info', 'desc', 'content']),
       location: firstText(t, ['node_desc', 'city']),
       provider: 'pdd',
@@ -125,7 +130,7 @@ async function fetchPddStationTrack(session, { mailNo, orderSn, shippingId }) {
   );
   return {
     carrier: firstText(root, ['shipping_name', 'shippingName']),
-    imageUrl: normalizeImageUrl(firstText(root, ['goods_thumb_url', 'thumb_url', 'pic_url'])),
+    imageUrl: normalizeImageUrl(firstText(root, ['thumb_url', 'image_url', 'express_image_url', 'goods_thumb_url', 'pic_url'])),
     events,
   };
 }
@@ -161,6 +166,7 @@ export async function collectPddStation(cookie, { fetchImpl = fetch, now = Date.
       const pickupCode = cleanPickupCode(item?.pick_code);
       let orderSn = asText(item?.order_sn) || asText(asList(item?.order_list)[0]?.order_sn);
       const shippingId = Number(item?.shipping_id) || 0;
+      const sourceType = Number(item?.source_type) || 0;
       if (!orderSn && item?.jump_url) {
         try {
           orderSn = new URL(item.jump_url, 'https://m.pinduoduo.net').searchParams.get('order_sn') || '';
@@ -178,7 +184,7 @@ export async function collectPddStation(cookie, { fetchImpl = fetch, now = Date.
       if (trackBudget > 0) {
         trackBudget--;
         try {
-          const track = await fetchPddStationTrack(session, { mailNo: waybillNo, orderSn, shippingId });
+          const track = await fetchPddStationTrack(session, { mailNo: waybillNo, orderSn, shippingId, sourceType });
           if (track.carrier) carrier ||= track.carrier;
           if (!imageUrl && track.imageUrl) imageUrl = track.imageUrl;
           events = track.events;

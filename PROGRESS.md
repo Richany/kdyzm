@@ -36,7 +36,11 @@
   - 根因：`src/auth/ws-screencast.mjs` 的 `page.route('**/*', ...)` 对所有子资源套用了页面主域名白名单，误拦截了拼多多 `static.pddpic.com` / `funimg.pddpic.com`（及京东 `360buyimg.com`、淘宝 `alicdn.com`、小米 `mi-img.com`）等官方静态 CDN，导致页面报“网络异常，切换网络重试”；同时补齐了反自动化特征注入、过期持久化 Profile 清理旧 Cookie 及弹窗重定向逻辑。
   - 改动：`src/auth/ws-screencast.mjs` 导出并启用 `isPrivateOrLocalHost` 与 `shouldAllowBrowserRequest`（仅对主文档导航限制 `allowedHosts`，子资源放行公网 HTTPS CDN 并继续拦截内网/回环/元数据/非 HTTPS 的 SSRF 目标）；`test/api-and-auth.test.mjs` 新增对应回归单测。
   - 验证：`npm test` **19/19 全绿**；重新构建并部署 `kdyzm:v5-local` 至 `ark`（`compose.v5-local.yaml`），容器内实测 WS 二进制截图帧（3 帧）与拼多多/京东/淘宝登录页均正常渲染（拼多多已正常显示“手机登录 / 发送验证码 / 同意服务协议与隐私政策”，不再出现“网络异常”）。
+- [x] **Step 10（拼多多 40001 误判掉线、轨迹参数及 Profile 锁释放顺序修复）**：
+  - 根因：`src/providers/pdd.mjs` 的 `fetchPddStationTrack` 漏传拼多多轨迹接口必需的 `query_type: 1` 与 `source_type` 参数，且降级路径误写为 `/api/express_trackbox/shipping/track`（正确为 `/api/express/shipping/track`）；同时 `checkPddErrorCode` 把 `HTTP 200` + `error_code: "40001"`（“查询的轨迹信息不存在”）一刀切判成 `ACCOUNT_EXPIRED`，导致刚登录成功并已拉到驿站清单的账号瞬间被标成掉线；此外 `src/auth/ws-screencast.mjs` 的 `finalizeLogin` 在未关闭 Chromium 释放持久化 Profile 锁前即触发 `onAccountSaved` 同步，存在 `SingletonLock` 竞争风险。
+  - 改动：`src/providers/pdd.mjs` 补齐 `query_type: 1` / `source_type`、`shipping.traces` 兼容与正确降级路径，并仅对非“轨迹不存在”业务提示的 `40001` 判定失效；`src/auth/ws-screencast.mjs` 改为在关闭 `cdp` 与浏览器上下文后再调用 `onAccountSaved`；`test/providers.test.mjs` 新增回归测试。
+  - 验证：`npm test` **20/20 全绿**；重新构建并部署 `kdyzm:v5-local` 至 `ark`（`compose.v5-local.yaml`），使用库内已保存凭证在容器内只读实测 `collectPddStation`，返回 `ok: true`、`parcelCount: 1`、`traceCount: 15`、`warnings: []`。
 
 ## 验收与发布状态
-- [x] 自动化测试（19/19）、依赖安全审计、CI 容器烟测、`ark` NAS v5.0.0 实机与浏览器验收全部完成。
+- [x] 自动化测试（20/20）、依赖安全审计、CI 容器烟测、`ark` NAS v5.0.0 实机与浏览器验收全部完成。
 - [ ] 待用户确认在线效果后，推送 `rewrite/v2` 并通过 PR + CI 合并至 `main`。

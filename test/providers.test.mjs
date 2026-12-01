@@ -233,3 +233,116 @@ test('JD filters flash delivery, detects expiry dual-probe, and PDD station + id
   assert.equal(pub.carrier, '顺丰速运');
   assert.equal(pub.events.length, 1);
 });
+
+test('PDD station track passes query_type/source_type and does not treat track-not-found 40001 as expired', async () => {
+  const seenBodies = [];
+  const seenPaths = [];
+  const mockSuccess = async (url, init) => {
+    const u = new URL(String(url));
+    seenPaths.push(u.pathname + u.search);
+    if (u.pathname.includes('bind/mobile/station/package')) {
+      return new Response(JSON.stringify({ success: true, error_code: '0' }), { status: 200 });
+    }
+    if (u.pathname.includes('station/package')) {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          error_code: '0',
+          result: {
+            combine_list: [
+              {
+                company_name: '西街多多驿站',
+                combine_track_list: [
+                  {
+                    order_sn: 'ORD-1001',
+                    shipping_id: 132,
+                    source_type: 12,
+                    tracking_number: 'YT1234567890123',
+                    pick_code: '12-3-45',
+                    user_relation_flag: false,
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    if (u.pathname === '/api/express/dsd/trackbox/shipping/track') {
+      seenBodies.push(JSON.parse(init.body));
+      return new Response(
+        JSON.stringify({
+          shipping: {
+            shipping_name: '圆通速递',
+            traces: [{ timestamp: 1733040000, info: '【西街多多驿站】已代收，请凭取件码12-3-45取件' }],
+          },
+          error_code: null,
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  const resOk = await collectPddStation('PDDAccessToken=tok; pdd_user_id=123', { fetchImpl: mockSuccess });
+  assert.equal(resOk.parcels.length, 1);
+  assert.equal(resOk.parcels[0].carrier, '圆通速递');
+  assert.equal(resOk.parcels[0].events.length, 1);
+  assert.equal(resOk.parcels[0].events[0].time, 1733040000000);
+  assert.equal(seenBodies[0].query_type, 1);
+  assert.equal(seenBodies[0].source_type, 12);
+
+  // Track-not-found 40001 on HTTP 200 falls back to /api/express/shipping/track and keeps parcel without ACCOUNT_EXPIRED
+  const fallbackPaths = [];
+  const mockNotFound = async (url) => {
+    const u = new URL(String(url));
+    fallbackPaths.push(u.pathname + u.search);
+    if (u.pathname.includes('bind/mobile/station/package')) {
+      return new Response(JSON.stringify({ success: true, error_code: '0' }), { status: 200 });
+    }
+    if (u.pathname.includes('station/package')) {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          error_code: '0',
+          result: {
+            combine_list: [
+              {
+                company_name: '西街多多驿站',
+                combine_track_list: [
+                  { order_sn: 'ORD-1002', shipping_id: 132, source_type: 12, tracking_number: 'YT9988776655443', pick_code: '88-1-09' },
+                ],
+              },
+            ],
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    if (u.pathname === '/api/express/dsd/trackbox/shipping/track') {
+      return new Response(JSON.stringify({ error_code: '40001', error_msg: '查询的轨迹信息不存在' }), { status: 200 });
+    }
+    if (u.pathname === '/api/express/shipping/track') {
+      return new Response(
+        JSON.stringify({
+          shipping: { shipping_name: '圆通速递', traces: [{ timestamp: 1733040500, info: '快件已到达驿站' }] },
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  const resFallback = await collectPddStation('PDDAccessToken=tok; pdd_user_id=123', { fetchImpl: mockNotFound });
+  assert.equal(resFallback.parcels.length, 1);
+  assert.equal(resFallback.parcels[0].pickupCode, '88-1-09');
+  assert.ok(fallbackPaths.some((p) => p.startsWith('/api/express/shipping/track?tracking_number=YT9988776655443&entry_source=9')));
+
+  // Real session expiry 40001 still throws ACCOUNT_EXPIRED
+  const mockExpired = async () =>
+    new Response(JSON.stringify({ success: false, error_code: '40001', error_msg: '会话已过期' }), { status: 200 });
+  await assert.rejects(() => collectPddStation('PDDAccessToken=tok; pdd_user_id=123', { fetchImpl: mockExpired }), {
+    code: 'ACCOUNT_EXPIRED',
+  });
+});

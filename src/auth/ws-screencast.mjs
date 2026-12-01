@@ -187,8 +187,20 @@ export function createWsScreencastManager({ store, browserPool, onAccountSaved, 
         },
         session.accountId,
       );
-      onAccountSaved?.(saved);
       broadcastJson(session, { type: 'done', account: saved });
+      clearInterval(session.pollTimer);
+      clearInterval(session.idleTimer);
+      const cdp = session.cdp;
+      const browserOrContext = session.browserOrContext;
+      session.cdp = null;
+      session.browserOrContext = null;
+      try {
+        await cdp?.send('Page.stopScreencast').catch(() => {});
+        await browserOrContext?.close().catch(() => {});
+      } catch {
+        // Ignore cleanup errors
+      }
+      onAccountSaved?.(saved);
       setTimeout(() => closeSession(session.id), 1200);
     } catch (err) {
       session.completed = false;

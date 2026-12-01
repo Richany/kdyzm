@@ -5,6 +5,7 @@ import { CollectorError, normalizeIncomingRecord } from './registry.mjs';
 
 const MI_HOST = 'https://verca.xpa.assistant.miui.com';
 const MI_AES_KEY = Buffer.from('d101b17c77ff93cs', 'utf8');
+const MI_AES_IV = Buffer.from('0102030405060708', 'utf8');
 const MI_SALT = '77eb2e8a5755abd016c0d69ba74b219c';
 const MI_VERSION = 25000031;
 export const MI_LOGIN_UA =
@@ -32,6 +33,16 @@ export function miAesEncrypt(plainText) {
 
 export function miAesDecrypt(base64Text) {
   const decipher = createDecipheriv('aes-128-ecb', MI_AES_KEY, null);
+  return Buffer.concat([decipher.update(Buffer.from(String(base64Text), 'base64')), decipher.final()]).toString('utf8');
+}
+
+export function miAesCbcEncrypt(plainText) {
+  const cipher = createCipheriv('aes-128-cbc', MI_AES_KEY, MI_AES_IV);
+  return Buffer.concat([cipher.update(String(plainText), 'utf8'), cipher.final()]).toString('base64');
+}
+
+export function miAesCbcDecrypt(base64Text) {
+  const decipher = createDecipheriv('aes-128-cbc', MI_AES_KEY, MI_AES_IV);
   return Buffer.concat([decipher.update(Buffer.from(String(base64Text), 'base64')), decipher.final()]).toString('utf8');
 }
 
@@ -116,7 +127,9 @@ export function extractDirectMiCookies(cookies = []) {
   const assistant = valid.filter((c) => cookieMatchesDomain(c.domain, 'assistant.miui.com'));
   const account = valid.filter((c) => cookieMatchesDomain(c.domain, 'xiaomi.com') || cookieMatchesDomain(c.domain, 'mi.com'));
 
-  const token = assistant.find((c) => c.name === 'serviceToken' || c.name === 'assistant_serviceToken')?.value || '';
+  const token = assistant.find((c) => c.name === 'assistant_serviceToken' || c.name === 'serviceToken')?.value || '';
+  const assistantTok = assistant.find((c) => c.name === 'assistant_serviceToken')?.value || '';
+  const finalToken = assistantTok || token;
   const cUserId =
     assistant.find((c) => c.name === 'cUserId')?.value ||
     account.find((c) => c.name === 'cUserId')?.value ||
@@ -125,7 +138,7 @@ export function extractDirectMiCookies(cookies = []) {
   const userId = account.find((c) => c.name === 'userId')?.value || '';
   const deviceId = account.find((c) => c.name === 'deviceId')?.value || '';
 
-  if (token && cUserId) return { token, cUserId, passToken, userId, deviceId };
+  if (finalToken && cUserId) return { token: finalToken, cUserId, passToken, userId, deviceId };
   return null;
 }
 
@@ -185,7 +198,7 @@ export async function miExchangeBrowserCookies(cookies = [], { fetchImpl = fetch
 
 function wrapSignal(eventSignal, userId, now) {
   return {
-    userSignal: { oaid: '', vaid: '', userId },
+    userSignal: { oaid: '0000000000000000', vaid: '0000000000000000', userId },
     environmentSignal: {
       terminal: 'phone',
       assistantVersion: MI_VERSION,
@@ -196,10 +209,10 @@ function wrapSignal(eventSignal, userId, now) {
       phoneModel: '2210132C',
       phoneDevice: 'sky',
       connectionType: 'WIFI',
-      miuiVersionName: 'V14',
-      miuiVersion: '14.0.6',
-      osVersionName: 'HyperOS 1.0',
-      osVersion: '1.0',
+      miuiVersionName: 'V816',
+      miuiVersion: '14',
+      osVersionName: '1.0',
+      osVersion: '1',
       miSettingsVersionName: '',
       miSettingsVersionCode: 0,
       timeZone: 'Asia/Shanghai',
@@ -208,14 +221,14 @@ function wrapSignal(eventSignal, userId, now) {
       screen: 1,
       coordinate: '',
       reqId: randomUUID().replace(/-/g, ''),
-      ip: '',
-      cpuArchitecture: 'arm64',
+      ip: '192.168.1.2',
+      cpuArchitecture: 'arm64-v8a',
       marketVersion: 0,
-      os: '',
+      os: 'OS1.0.1.0.UMQCNXM',
       clientFlag: 0,
       hwVersion: '',
     },
-    timeSignal: { clientTs: String(now()), timeZone: '中国标准时间' },
+    timeSignal: { clientTs: String(now()), timeZone: 'China Standard Time' },
     eventSignal,
   };
 }
@@ -224,6 +237,17 @@ function isMiSuccess(root) {
   const code = asText(root?.code);
   if (code) return code === '0';
   return asText(asObj(root?.status).code) === '0';
+}
+
+function decryptMiJson(rawText) {
+  for (const fn of [miAesCbcDecrypt, miAesDecrypt]) {
+    try {
+      return JSON.parse(fn(rawText));
+    } catch {
+      // Try next cipher mode
+    }
+  }
+  return null;
 }
 
 async function miPost(cred, path, body, { fetchImpl = fetch, now = Date.now, allowAutoMint = true, onCredentialUpdate } = {}) {
@@ -239,16 +263,16 @@ async function miPost(cred, path, body, { fetchImpl = fetch, now = Date.now, all
   url.searchParams.set('sign', sign);
   url.searchParams.set('_encparam', encodedPath);
 
-  const encryptedBody = miAesEncrypt(JSON.stringify(wrapSignal(body, cred.cUserId, now)));
+  const encryptedBody = miAesCbcEncrypt(JSON.stringify(wrapSignal(body, cred.userId || cred.cUserId, now)));
   const resp = await fetchImpl(url.toString(), {
     method: 'POST',
     redirect: 'error',
     signal: AbortSignal.timeout(20_000),
     headers: {
       'User-Agent': `Assistant/${MI_VERSION}`,
-      'Content-Type': 'text/plain; charset=utf-8',
+      'Content-Type': 'application/json',
       Accept: 'application/json',
-      Cookie: `cUserId=${encodeURIComponent(cred.cUserId)}; serviceToken=${encodeURIComponent(cred.token)}`,
+      Cookie: `serviceToken=${cred.token}; cUserId=${cred.cUserId}`,
     },
     body: encryptedBody,
   });
@@ -279,17 +303,43 @@ async function miPost(cred, path, body, { fetchImpl = fetch, now = Date.now, all
   let parsed;
   try {
     const trimmed = rawText.trim();
-    parsed = trimmed.startsWith('{') ? JSON.parse(trimmed) : JSON.parse(miAesDecrypt(trimmed));
+    if (trimmed.startsWith('{')) {
+      parsed = JSON.parse(trimmed);
+    } else {
+      parsed = decryptMiJson(trimmed);
+      if (!parsed) throw new Error('decrypt failed');
+    }
   } catch {
     throw new CollectorError('UPSTREAM_ERROR', '小米接口响应解密失败');
   }
 
+  if (parsed?.data === 'MISMATCH_PARAM') {
+    throw new CollectorError('UPSTREAM_ERROR', '小米快递聚合参数校验未通过（MISMATCH_PARAM）');
+  }
+  if (typeof parsed?.data === 'string' && parsed.data && parsed.data !== 'null') {
+    const inner = decryptMiJson(parsed.data);
+    if (inner !== null) parsed.data = inner;
+  }
+
   if (!isMiSuccess(parsed)) {
+    const code = asText(parsed?.code ?? parsed?.status?.code);
     const desc = asText(parsed?.desc || parsed?.status?.desc || parsed?.message);
-    if (/token|auth|login|过期|失效|401/i.test(desc)) {
+    if ((code === '4001' && !/decrypt/i.test(desc)) || /token|auth|login|过期|失效|401/i.test(desc)) {
+      if (allowAutoMint && cred.passToken && cred.userId && cred.deviceId) {
+        try {
+          const minted = await autoMintMiToken(cred, { fetchImpl });
+          if (minted?.token) {
+            const nextCred = { ...cred, token: minted.token, cUserId: minted.cUserId };
+            onCredentialUpdate?.(serializeMiCredential(nextCred));
+            return miPost(nextCred, path, body, { fetchImpl, now, allowAutoMint: false, onCredentialUpdate });
+          }
+        } catch {
+          // Fall through to ACCOUNT_EXPIRED
+        }
+      }
       throw new CollectorError('ACCOUNT_EXPIRED', '小米快递聚合会话已失效，请重新扫码登录', { safeReason: 'mi_session_expired' });
     }
-    throw new CollectorError('UPSTREAM_ERROR', `小米快递聚合返回错误：${desc || 'UNKNOWN'}`);
+    throw new CollectorError('UPSTREAM_ERROR', `小米快递聚合返回错误：${desc || code || 'UNKNOWN'}`);
   }
   return parsed;
 }
@@ -368,14 +418,26 @@ export async function collectMi(credentialRaw, { fetchImpl = fetch, now = Date.n
     if (!VALID_WAYBILL.test(waybillNo) || seen.has(waybillNo.toUpperCase())) continue;
     seen.add(waybillNo.toUpperCase());
 
-    const carrier = firstText(row, ['cpName', 'shippingName']);
+    const carrier = firstText(row, ['cpName', 'name', 'shippingName']);
     const pickupCode = cleanPickupCode(firstText(row, ['pickupCode', 'code']));
     const productTitle = firstText(row, ['productName', 'itemTitle']);
     const station = firstText(row, ['stationName', 'address']);
-    const stateDesc = firstText(row, ['stateDesc', 'statusDesc']);
+    const state = firstText(row, ['state', 'stateDesc', 'statusDesc']);
+    const stateNum = Number(row?.stateNum) || 0;
 
-    let events = [];
-    if (traceBudget > 0 && !pickupCode) {
+    const toMiEvents = (rawList) =>
+      normalizeTraceEvents(
+        asList(rawList).map((n) => ({
+          time: firstText(n, ['time', 'opTime', 'gmtCreate']),
+          description: firstText(n, ['desc', 'description', 'context', 'content']),
+          location: firstText(n, ['location', 'city']),
+          provider: 'mi',
+        })),
+      );
+
+    let events = toMiEvents(row.details);
+    const isSigned = stateNum === 107 || /已签收|订单完成|评价/.test(state);
+    if (traceBudget > 0 && !pickupCode && !isSigned) {
       traceBudget--;
       const rawPath = firstText(row, ['detailPath']);
       const detailPath = rawPath.startsWith('/cpa/express/') ? rawPath : '/cpa/express/v2/query';
@@ -388,9 +450,9 @@ export async function collectMi(credentialRaw, { fetchImpl = fetch, now = Date.n
               phones: cred.phones,
               cpCode: row.cpCode ?? null,
               mailNo: waybillNo,
-              name: row.cpName ?? null,
+              name: row.name ?? row.cpName ?? null,
               provider: row.provider ?? null,
-              stateNum: row.stateNum ?? 0,
+              stateNum,
               logisticsUpdateTime: row.logisticsUpdateTime ?? null,
               channel: '1',
             },
@@ -398,36 +460,42 @@ export async function collectMi(credentialRaw, { fetchImpl = fetch, now = Date.n
           { fetchImpl, now },
         );
         const rawList =
-          asList(detail?.data?.trace?.list).length
-            ? asList(detail.data.trace.list)
-            : asList(detail?.data?.traceList).length
-              ? asList(detail.data.traceList)
-              : asList(detail?.data?.list);
-        events = normalizeTraceEvents(
-          rawList.map((n) => ({
-            time: firstText(n, ['time', 'opTime', 'gmtCreate']),
-            description: firstText(n, ['desc', 'description', 'context', 'content']),
-            location: firstText(n, ['location', 'city']),
-            provider: 'mi',
-          })),
-        );
+          asList(detail?.data?.details).length
+            ? asList(detail.data.details)
+            : asList(detail?.data?.trace?.list).length
+              ? asList(detail.data.trace.list)
+              : asList(detail?.data?.traceList).length
+                ? asList(detail.data.traceList)
+                : asList(detail?.data?.list);
+        const queried = toMiEvents(rawList);
+        if (queried.length) events = queried;
       } catch (err) {
         if (err?.code === 'ACCOUNT_EXPIRED') throw err;
         warnings.push('部分小米聚合包裹轨迹查询失败，已保留摘要');
       }
     }
 
-    if (!events.length && stateDesc) {
+    if (!events.length && state) {
       events = normalizeTraceEvents([
         {
           time: firstText(row, ['logisticsUpdateTime', 'updateTime']),
-          description: stateDesc,
+          description: state,
           provider: 'mi',
         },
       ]);
     }
 
-    const arrivalAt = pickupCode ? parseTimestampMs(firstText(row, ['logisticsUpdateTime', 'updateTime'])) || checkedAt : 0;
+    const platformStatus = isSigned
+      ? 'signed'
+      : pickupCode || stateNum === 106 || /快递柜|驿站|代收|待取/.test(state)
+        ? 'arrived'
+        : stateNum === 105 || /派送|派件/.test(state)
+          ? 'delivering'
+          : 'transit';
+    const arrivalAt =
+      platformStatus === 'arrived'
+        ? parseTimestampMs(firstText(row, ['logisticsUpdateTime', 'updateTime']) || events[0]?.time) || checkedAt
+        : 0;
     parcels.push(
       normalizeIncomingRecord({
         sourceKey: `mi_${waybillNo}`,
@@ -436,7 +504,7 @@ export async function collectMi(credentialRaw, { fetchImpl = fetch, now = Date.n
         pickupCode,
         station,
         productTitle,
-        platformStatus: pickupCode ? 'arrived' : 'transit',
+        platformStatus,
         arrivalAt,
         events,
       }),

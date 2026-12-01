@@ -171,6 +171,67 @@ test('Mi phone bind/unbind and encrypted getList collection', async () => {
   assert.equal(unbound.phones.length, 0);
 });
 
+test('Mi getList uses application/json, AES-CBC body/response encryption, unescaped serviceToken, and name/details/stateNum fields', async () => {
+  const { miAesCbcEncrypt, miAesCbcDecrypt } = await import('../src/providers/mi.mjs');
+  const cred = JSON.stringify({
+    token: 'tok+ab/cd==',
+    cUserId: 'cU+123==',
+    userId: '10086',
+    passToken: 'pt_1',
+    phones: ['13911112222'],
+  });
+  const captured = [];
+  const mockFetch = async (url, init) => {
+    const u = new URL(String(url));
+    const bodyPlain = JSON.parse(miAesCbcDecrypt(init.body));
+    captured.push({
+      path: u.pathname,
+      contentType: init.headers['Content-Type'],
+      cookie: init.headers.Cookie,
+      bodyPlain,
+    });
+    if (u.pathname === '/cpa/express/v2/getList') {
+      const cipherData = miAesCbcEncrypt(
+        JSON.stringify({
+          expressList: [
+            {
+              mailNo: 'SF1234567890123',
+              name: '顺丰速运',
+              state: '快递柜存放',
+              stateNum: 106,
+              details: [{ time: '2026-12-01 12:00:00', desc: '快件已存放在丰巢快递柜，取件码 11223344' }],
+            },
+            {
+              mailNo: 'JD1122334455667',
+              name: '京东快递',
+              state: '已签收',
+              stateNum: 107,
+              details: [{ time: '2026-12-01 09:00:00', desc: '您的快件已签收' }],
+            },
+          ],
+        }),
+      );
+      return new Response(JSON.stringify({ code: 0, message: 'success', data: cipherData }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ code: 0, message: 'success', data: miAesCbcEncrypt(JSON.stringify({ details: [] })) }), { status: 200 });
+  };
+
+  const res = await collectMi(cred, { fetchImpl: mockFetch, now: () => 1700000000000 });
+  assert.equal(captured[0].contentType, 'application/json');
+  assert.equal(captured[0].cookie, 'serviceToken=tok+ab/cd==; cUserId=cU+123==');
+  assert.equal(captured[0].bodyPlain.userSignal.userId, '10086');
+  assert.equal(captured[0].bodyPlain.userSignal.oaid, '0000000000000000');
+  // Signed parcel (stateNum 107) should not trigger an extra v2/query call
+  assert.equal(captured.filter((c) => c.path === '/cpa/express/v2/query').length, 1);
+
+  assert.equal(res.parcels.length, 2);
+  assert.equal(res.parcels[0].carrier, '顺丰速运');
+  assert.equal(res.parcels[0].platformStatus, 'arrived');
+  assert.equal(res.parcels[0].events.length, 1);
+  assert.equal(res.parcels[1].carrier, '京东物流');
+  assert.equal(res.parcels[1].platformStatus, 'signed');
+});
+
 test('JD filters flash delivery, detects expiry dual-probe, and PDD station + identity code works', async () => {
   assert.equal(isJdNonExpressOrder({ orderType: 4, statusInfo: { orderStateName: '配送中' } }), true);
   assert.equal(isJdNonExpressOrder({ orderType: 0, wareList: [{ name: '京东秒送鲜奶', wareType: 0 }], statusInfo: { orderStateName: '配送中' } }), true);

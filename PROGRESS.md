@@ -44,7 +44,11 @@
   - 根因：京东扫码/短信登录确认后会经由 `http://passport.jd.com/relay/loginRelay`（纯 `http:` 协议）中转回跳；`src/auth/ws-screencast.mjs` 的 `shouldAllowBrowserRequest` 此前仅允许 `https:`，把该官方中转页拦截并导致 Chromium 显示 `ERR_FAILED`。
   - 改动：`src/auth/ws-screencast.mjs` 放行公网 `http:`/`https:` 请求（仍严格拦截回环、内网、云元数据 IP 及非 HTTP(S) 协议，并将 `jd.allowedHosts` 扩展至 `jdpay.com` / `jd.hk`）；`test/api-and-auth.test.mjs` 新增对应单测。
   - 验证：`npm test` **20/20 全绿**；重建并部署 `kdyzm:v5-local` 至 `ark`，容器内实测 `http://passport.jd.com/relay/loginRelay` 不再被拦截并成功跳转（`HTTP 200`）。
+- [x] **Step 12（小米快递聚合 `AES-128-CBC` 加解密、请求头与字段映射修复）**：
+  - 根因：小米接口 `verca.xpa.assistant.miui.com` 仅 URL 路径使用 `AES-128-ECB`，POST Body 与响应 `data` 使用的是 `AES-128-CBC`（IV `0102030405060708`），且 `miPost` 误用 `Content-Type: text/plain; charset=utf-8`（引发 `HTTP 500`）并对 `serviceToken` 做了 URL 编码；同时 `wrapSignal` 缺失合法设备信号导致 `MISMATCH_PARAM`，且 `collectMi` 漏映射 `name` / `details` / `state` / `stateNum`。
+  - 改动：`src/providers/mi.mjs` 新增 `miAesCbcEncrypt` / `miAesCbcDecrypt` 修复 Body 与响应 `data` 加解密，改用 `application/json` 与原始 Cookie，补齐 HyperOS/MIUI 信号与 `expressList` 字段兼容；`test/providers.test.mjs` 新增回归测试。
+  - 验证：`npm test` **21/21 全绿**；重建并部署 `kdyzm:v5-local` 至 `ark`，容器内只读实测 `collectMi` 返回 `ok: true`、`parcelCount: 8`（`arrived: 1, transit: 2, signed: 5`）、`hasCarriers: 8`、`traceTotal: 29`、`warnings: []`。
 
 ## 验收与发布状态
-- [x] 自动化测试（20/20）、依赖安全审计、CI 容器烟测、`ark` NAS v5.0.0 实机与浏览器验收全部完成。
+- [x] 自动化测试（21/21）、依赖安全审计、CI 容器烟测、`ark` NAS v5.0.0 实机与浏览器验收全部完成。
 - [ ] 待用户确认在线效果后，推送 `rewrite/v2` 并通过 PR + CI 合并至 `main`。

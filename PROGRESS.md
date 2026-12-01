@@ -32,7 +32,11 @@
     8. 修复 `scripts/docker-smoke.mjs` 测试账号 Cookie 格式，并在 `ark` 实机容器环境下跑通 `managed` + `legacy` 双模式 CI 烟测；
     9. 前端修复搜索框输入失焦、`待处理`/`已取归档` 计数一致性、HTTP 内网环境下剪贴板降级复制、身份码标签切换竞态、SSE 触发设置页重置、远程浏览器弹窗竞态与快捷键拦截等体验问题。
   - 回归验证：`npm test` **18/18 全绿**、`npm audit --omit=dev --audit-level=high` 0 高危、`ark` CI 容器烟测全过、`http://192.168.6.6:8787/`（`kdyzm:v5-local` + `compose.v5-local.yaml`）在线桌面与手机端浏览器只读 QA 5/5 全过、0 报错、0 横向溢出。
+- [x] **Step 9（远程浏览器 CDN 放行与拼多多登录修复）**：
+  - 根因：`src/auth/ws-screencast.mjs` 的 `page.route('**/*', ...)` 对所有子资源套用了页面主域名白名单，误拦截了拼多多 `static.pddpic.com` / `funimg.pddpic.com`（及京东 `360buyimg.com`、淘宝 `alicdn.com`、小米 `mi-img.com`）等官方静态 CDN，导致页面报“网络异常，切换网络重试”；同时补齐了反自动化特征注入、过期持久化 Profile 清理旧 Cookie 及弹窗重定向逻辑。
+  - 改动：`src/auth/ws-screencast.mjs` 导出并启用 `isPrivateOrLocalHost` 与 `shouldAllowBrowserRequest`（仅对主文档导航限制 `allowedHosts`，子资源放行公网 HTTPS CDN 并继续拦截内网/回环/元数据/非 HTTPS 的 SSRF 目标）；`test/api-and-auth.test.mjs` 新增对应回归单测。
+  - 验证：`npm test` **19/19 全绿**；重新构建并部署 `kdyzm:v5-local` 至 `ark`（`compose.v5-local.yaml`），容器内实测 WS 二进制截图帧（3 帧）与拼多多/京东/淘宝登录页均正常渲染（拼多多已正常显示“手机登录 / 发送验证码 / 同意服务协议与隐私政策”，不再出现“网络异常”）。
 
 ## 验收与发布状态
-- [x] 自动化测试（18/18）、依赖安全审计、CI 容器烟测、`ark` NAS v5.0.0 实机与浏览器验收全部完成。
+- [x] 自动化测试（19/19）、依赖安全审计、CI 容器烟测、`ark` NAS v5.0.0 实机与浏览器验收全部完成。
 - [ ] 待用户确认在线效果后，推送 `rewrite/v2` 并通过 PR + CI 合并至 `main`。

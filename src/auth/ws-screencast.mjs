@@ -77,6 +77,50 @@ export const BROWSER_LOGIN_PLATFORMS = {
   },
 };
 
+export function isPrivateOrLocalHost(hostname = '') {
+  const host = String(hostname || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host === '::' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.localhost')
+  ) {
+    return true;
+  }
+  if (/^(?:127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(host)) {
+    return true;
+  }
+  if (/^(?:fc|fd|fe80:|::ffff:(?:127\.|10\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.))/i.test(host)) {
+    return true;
+  }
+  return false;
+}
+
+export function shouldAllowBrowserRequest(rawUrl, { isMainFrameNavigation = false, allowedHosts } = {}) {
+  const url = String(rawUrl || '');
+  if (url.startsWith('data:') || url.startsWith('blob:') || url === 'about:blank') {
+    return true;
+  }
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'https:') return false;
+    if (isPrivateOrLocalHost(u.hostname)) return false;
+    if (isMainFrameNavigation) {
+      return Boolean(allowedHosts && allowedHosts.test(u.hostname));
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function tryExtractCredential(platform, cookies = []) {
   const valid = cookies.filter((c) => c?.name && c?.value && (!c.expires || c.expires <= 0 || c.expires * 1000 > Date.now()));
   const names = new Set(valid.map((c) => c.name));
@@ -222,18 +266,100 @@ export function createWsScreencastManager({ store, browserPool, onAccountSaved, 
         browserOrContext = browser;
       }
 
+      if (cfg.persistentProfile && accountId && store.account(accountId)?.status === 'expired') {
+        await context.clearCookies?.().catch(() => {});
+      }
+
+      await context.addInitScript(
+        ({ domMobile, rewritePddProxy }) => {
+          Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+          Object.defineProperty(navigator, 'languages', { get: () => ['zh-CN', 'zh', 'en'] });
+          if (domMobile) Object.defineProperty(navigator, 'platform', { get: () => 'Linux armv8l' });
+          window.chrome = window.chrome || { runtime: {} };
+          const injectStyle = () => {
+            if (document.getElementById('kdyzm-focus-ring')) return;
+            const style = document.createElement('style');
+            style.id = 'kdyzm-focus-ring';
+            style.textContent =
+              'input:focus,textarea:focus{outline:2px solid #2861da!important;outline-offset:-2px!important;background:#eef5ff!important;}';
+            (document.head || document.documentElement)?.appendChild(style);
+          };
+          if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', injectStyle);
+          else injectStyle();
+          if (domMobile) {
+            document.addEventListener(
+              'click',
+              (event) => {
+                const target = event.target;
+                if (target?.closest?.('.agreement-label')) {
+                  const icon = document.querySelector('.agreement-icon');
+                  if (icon) icon.click();
+                }
+              },
+              true,
+            );
+          }
+          if (rewritePddProxy) {
+            const rewriteUrl = (raw) => {
+              try {
+                if (location.origin !== 'https://m.pinduoduo.net' || !location.pathname.startsWith('/mdkd/')) return raw;
+                const u = new URL(String(raw), location.href);
+                if (u.origin === 'https://api.pinduoduo.com' && u.pathname.startsWith('/api/')) {
+                  return `${location.origin}/proxy/api${u.pathname}${u.search}${u.hash}`;
+                }
+              } catch {}
+              return raw;
+            };
+            const origFetch = window.fetch;
+            if (typeof origFetch === 'function') {
+              window.fetch = function (input, init) {
+                if (typeof input === 'string') {
+                  const next = rewriteUrl(input);
+                  if (next !== input) return origFetch.call(this, next, { ...(init || {}), credentials: 'include' });
+                } else if (input && typeof input.url === 'string') {
+                  const next = rewriteUrl(input.url);
+                  if (next !== input.url) return origFetch.call(this, new Request(next, input), { ...(init || {}), credentials: 'include' });
+                }
+                return origFetch.call(this, input, init);
+              };
+            }
+            const origOpen = XMLHttpRequest.prototype.open;
+            if (typeof origOpen === 'function') {
+              XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+                const next = typeof url === 'string' ? rewriteUrl(url) : url;
+                if (next !== url) {
+                  try {
+                    this.withCredentials = true;
+                  } catch {}
+                }
+                return origOpen.call(this, method, next, ...rest);
+              };
+            }
+          }
+        },
+        { domMobile: Boolean(cfg.useDomClick), rewritePddProxy: platform === 'pdd' },
+      );
+
       const page = context.pages()[0] || (await context.newPage());
-      // Enforce strict domain allowlist inside interactive login browser
-      await page.route('**/*', (route) => {
-        const rawUrl = route.request().url();
-        if (rawUrl.startsWith('data:') || rawUrl.startsWith('blob:') || rawUrl === 'about:blank') {
-          return route.continue();
-        }
+      context.on('page', async (popup) => {
         try {
-          const u = new URL(rawUrl);
-          if (u.protocol === 'https:' && cfg.allowedHosts.test(u.hostname)) return route.continue();
+          await popup.waitForLoadState('domcontentloaded', { timeout: 5000 });
+          const nextUrl = popup.url();
+          await popup.close().catch(() => {});
+          if (shouldAllowBrowserRequest(nextUrl, { isMainFrameNavigation: true, allowedHosts: cfg.allowedHosts })) {
+            await page.goto(nextUrl, { waitUntil: 'domcontentloaded', timeout: 20_000 }).catch(() => {});
+          }
         } catch {
-          // Block invalid URL
+          await popup.close().catch(() => {});
+        }
+      });
+
+      // Allow official platform navigation + public HTTPS CDN subresources, block local/private SSRF targets
+      await page.route('**/*', (route) => {
+        const req = route.request();
+        const isMainFrameNavigation = req.isNavigationRequest() && req.frame() === page.mainFrame();
+        if (shouldAllowBrowserRequest(req.url(), { isMainFrameNavigation, allowedHosts: cfg.allowedHosts })) {
+          return route.continue();
         }
         return route.abort();
       });

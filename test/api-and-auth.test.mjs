@@ -8,7 +8,7 @@ import { AdminConfiguration } from '../src/store/config.mjs';
 import { Store } from '../src/store/db.mjs';
 import { createNotifier } from '../src/app/notifier.mjs';
 import { createScheduler } from '../src/app/scheduler.mjs';
-import { createWsScreencastManager } from '../src/auth/ws-screencast.mjs';
+import { BROWSER_LOGIN_PLATFORMS, createWsScreencastManager, isPrivateOrLocalHost, shouldAllowBrowserRequest } from '../src/auth/ws-screencast.mjs';
 import { createServer } from '../src/api/server.mjs';
 import { createTaobaoQrAuth } from '../src/auth/taobao-qr.mjs';
 
@@ -283,4 +283,26 @@ test('GET /v1/identity-codes/cainiao strips refreshedCookie while persisting rot
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('shouldAllowBrowserRequest allows platform CDNs while blocking SSRF and third-party navigations', () => {
+  const pddHosts = BROWSER_LOGIN_PLATFORMS.pdd.allowedHosts;
+
+  // Main-frame navigation: official allowed, unrelated blocked
+  assert.equal(shouldAllowBrowserRequest('https://mobile.yangkeduo.com/login.html', { isMainFrameNavigation: true, allowedHosts: pddHosts }), true);
+  assert.equal(shouldAllowBrowserRequest('https://example.com/', { isMainFrameNavigation: true, allowedHosts: pddHosts }), false);
+
+  // Subresources (scripts/styles/images/fonts): public HTTPS CDN allowed, private/local/non-HTTPS blocked
+  assert.equal(shouldAllowBrowserRequest('https://static.pddpic.com/app.js', { isMainFrameNavigation: false, allowedHosts: pddHosts }), true);
+  assert.equal(shouldAllowBrowserRequest('https://funimg.pddpic.com/spinner.png', { isMainFrameNavigation: false, allowedHosts: pddHosts }), true);
+  assert.equal(shouldAllowBrowserRequest('data:image/png;base64,abc', { isMainFrameNavigation: false, allowedHosts: pddHosts }), true);
+  assert.equal(shouldAllowBrowserRequest('http://127.0.0.1:8787/api', { isMainFrameNavigation: false, allowedHosts: pddHosts }), false);
+  assert.equal(shouldAllowBrowserRequest('https://192.168.6.6/secret', { isMainFrameNavigation: false, allowedHosts: pddHosts }), false);
+  assert.equal(shouldAllowBrowserRequest('https://169.254.169.254/latest', { isMainFrameNavigation: false, allowedHosts: pddHosts }), false);
+  assert.equal(shouldAllowBrowserRequest('file:///etc/passwd', { isMainFrameNavigation: false, allowedHosts: pddHosts }), false);
+  assert.equal(shouldAllowBrowserRequest('pinduoduo://com.xunmeng.pinduoduo/orders.html', { isMainFrameNavigation: true, allowedHosts: pddHosts }), false);
+
+  assert.equal(isPrivateOrLocalHost('localhost'), true);
+  assert.equal(isPrivateOrLocalHost('172.17.0.1'), true);
+  assert.equal(isPrivateOrLocalHost('static.pddpic.com'), false);
 });

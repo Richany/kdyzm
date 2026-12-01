@@ -306,8 +306,8 @@ test('shouldAllowBrowserRequest allows platform CDNs while blocking SSRF and thi
   assert.equal(shouldAllowBrowserRequest('https://funimg.pddpic.com/spinner.png', { isMainFrameNavigation: false, allowedHosts: pddHosts }), true);
   assert.equal(shouldAllowBrowserRequest('data:image/png;base64,abc', { isMainFrameNavigation: false, allowedHosts: pddHosts }), true);
   assert.equal(shouldAllowBrowserRequest('http://127.0.0.1:8787/api', { isMainFrameNavigation: false, allowedHosts: pddHosts }), false);
-  assert.equal(shouldAllowBrowserRequest('http://192.168.6.6/secret', { isMainFrameNavigation: false, allowedHosts: jdHosts }), false);
-  assert.equal(shouldAllowBrowserRequest('https://192.168.6.6/secret', { isMainFrameNavigation: false, allowedHosts: pddHosts }), false);
+  assert.equal(shouldAllowBrowserRequest('http://192.168.1.100/secret', { isMainFrameNavigation: false, allowedHosts: jdHosts }), false);
+  assert.equal(shouldAllowBrowserRequest('https://192.168.1.100/secret', { isMainFrameNavigation: false, allowedHosts: pddHosts }), false);
   assert.equal(shouldAllowBrowserRequest('https://169.254.169.254/latest', { isMainFrameNavigation: false, allowedHosts: pddHosts }), false);
   assert.equal(shouldAllowBrowserRequest('file:///etc/passwd', { isMainFrameNavigation: false, allowedHosts: pddHosts }), false);
   assert.equal(shouldAllowBrowserRequest('pinduoduo://com.xunmeng.pinduoduo/orders.html', { isMainFrameNavigation: true, allowedHosts: pddHosts }), false);

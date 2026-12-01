@@ -8,7 +8,7 @@ import { createScheduler } from '../src/app/scheduler.mjs';
 
 test('notification URL validation & Bark/Webhook payload formatting', () => {
   assert.throws(() => validateNotificationUrl('http://169.254.169.254/latest/meta-data'), /内网地址|INVALID_URL/);
-  assert.doesNotThrow(() => validateNotificationUrl('http://192.168.6.10:8080/key'));
+  assert.doesNotThrow(() => validateNotificationUrl('http://192.168.1.10:8080/key'));
 
   const bark = formatBarkRequest({ baseUrl: 'https://api.day.app/abcKey', group: '取件码' }, { title: '快递到了', body: '码 1234' });
   assert.equal(bark.url, 'https://api.day.app/abcKey');

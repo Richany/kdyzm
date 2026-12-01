@@ -126,7 +126,8 @@ test('Fengchao sends code, logs in, and parses cabinets', async () => {
     if (u.pathname.includes('queryWaitPick')) {
       return new Response(
         JSON.stringify({
-          code: '0',
+          code: '030100000',
+          msg: '处理成功',
           data: {
             cabinets: [
               {

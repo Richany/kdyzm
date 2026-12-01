@@ -76,7 +76,7 @@ async function fcRequest(path, params, { fetchImpl = fetch, method = 'GET', toke
 
 function isFcSuccess(body) {
   const code = asText(body?.code);
-  return code === '0' || code === '200' || code === '150100000' || body?.success === true;
+  return code === '0' || code === '200' || /^\d{2}0100000$/.test(code) || body?.success === true;
 }
 
 export function createFengchaoAuth({ fetchImpl = fetch, now = Date.now } = {}) {

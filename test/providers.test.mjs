@@ -287,7 +287,7 @@ test('JD filters flash delivery, uses desktop UA + eid token, runs lightweight h
   assert.ok(hbOk.rotatedCookie.includes('thor=rotated_thor_2'));
   assert.match(lightSeen[0].ua, /Macintosh/);
 
-  // 2. collectJd sends DESKTOP_UA + x-api-eid-token and retries once on ACCOUNT_EXPIRED when persistent SSO recovers
+  // 2. collectJd sends DESKTOP_UA + x-api-eid-token, includes orderId in altWaybills, and retries once on ACCOUNT_EXPIRED when persistent SSO recovers
   const seenApi = [];
   let refreshedCookie = '';
   const mockCollectRecover = async (url, init) => {
@@ -302,7 +302,31 @@ test('JD filters flash delivery, uses desktop UA + eid token, runs lightweight h
       return new Response(JSON.stringify({ code: 3 }), { status: 200 });
     }
     if (u.searchParams.get('functionId') === 'pcorder_center_list') {
-      return new Response(JSON.stringify({ code: '0', data: { orderList: [] } }), { status: 200 });
+      return new Response(
+        JSON.stringify({
+          code: '0',
+          data: {
+            orderList: u.searchParams.get('t') && seenApi.filter((x) => x.functionId === 'pcorder_center_list').length <= 2
+              ? [{ orderId: '3699460000747704', orderType: 0, statusInfo: { orderState: 16, orderStateName: '等待收货' }, wareList: [{ name: '光纤线' }] }]
+              : [],
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    if (u.searchParams.get('functionId') === 'pcdetail_traceMultiPackage') {
+      return new Response(
+        JSON.stringify({
+          code: '0',
+          multiPackageTrackInfoList: [
+            {
+              carriageInfo: { carriageId: 'JD0272091859933', carrier: '京东物流' },
+              trackGroupInfo: { orderTrackShowList: [{ CreationTime: '2026-12-02 09:00:00', StatusName: '派送中', Content: '正在派送' }] },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
     }
     return new Response('{}', { status: 404 });
   };
@@ -314,7 +338,9 @@ test('JD filters flash delivery, uses desktop UA + eid token, runs lightweight h
     },
     recoverImpl: async () => 'thor=fresh_thor_888; 3AB9D23F7A4B3CSS=eid_token_99',
   });
-  assert.deepEqual(recoveredRes.parcels, []);
+  assert.equal(recoveredRes.parcels.length, 1);
+  assert.equal(recoveredRes.parcels[0].waybillNo, 'JD0272091859933');
+  assert.deepEqual(recoveredRes.parcels[0].altWaybills, ['3699460000747704']);
   assert.ok(refreshedCookie.includes('thor=fresh_thor_888'));
   assert.equal(seenApi[0].eid, 'eid_token_99');
   assert.match(seenApi[0].ua, /Macintosh/);

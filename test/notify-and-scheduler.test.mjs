@@ -131,5 +131,12 @@ test('scheduler tick skips premature sync when nextSyncAt is 0 or failure backof
   await scheduler.tick();
   assert.equal(fengchaoCalls, 0);
   assert.equal(store.account(jdAcc.id).lastAttemptAt, clock - 40 * 60_000);
+
+  // Case 4: Disabled account (enabled: false) skips scheduled sync AND keepalive without losing credentials
+  store.saveAccount({ enabled: false }, acc.id);
+  store.updateAccount(acc.id, { lastAttemptAt: 0, nextSyncAt: clock - 60_000, lastKeepAliveAt: 0 });
+  await scheduler.tick();
+  assert.equal(fengchaoCalls, 0);
+  assert.ok(store.cookie(acc.id).includes('tok_test_1'));
   store.close();
 });

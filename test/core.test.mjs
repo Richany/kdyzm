@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { carrierDisplayName, carrierKey, inferCarrierFromWaybill, normalizeCarrier, normalizeWaybill } from '../src/core/carrier.mjs';
 import { cleanPickupCode, isFilteredNonParcelOrder, normalizeImageUrl, normalizeTraceEvents, parseTimestampMs } from '../src/core/models.mjs';
 import { deriveParcelStatus } from '../src/core/status-engine.mjs';
-import { applyStationAliases, cleanStationName, isGenericStation } from '../src/core/station.mjs';
+import { applyStationAliases, cleanStationName, extractStationFromTrace, isGenericStation } from '../src/core/station.mjs';
 import { findMatchingParcel, maskedTrackingMatches, mergeParcel } from '../src/core/merge-engine.mjs';
 import { parsePickupSms } from '../src/core/sms-parser.mjs';
 import {
@@ -184,4 +184,85 @@ test('keepalive plan & health outcome', () => {
     }),
     360,
   );
+});
+
+test('cross-ID JD + Mi merge, courier-pickup vs arrived status, station extraction, and noise filtering', () => {
+  // 1. Noise trace placeholder is stripped
+  const filteredEvents = normalizeTraceEvents([
+    { time: '2026-12-02 09:00:00', description: '快递状态已更新，点击查看>>', provider: 'mi' },
+    { time: '2026-12-02 08:30:00', description: '已签收（【二中邮政快递】签收），收件人已取走', provider: 'cainiao' },
+  ]);
+  assert.equal(filteredEvents.length, 1);
+  assert.match(filteredEvents[0].description, /收件人已取走/);
+
+  // 2. Courier origin pickup must classify as 'transit', NOT 'signed', and repair legacy false 'signed'
+  assert.equal(
+    deriveParcelStatus({
+      platformStatus: 'transit',
+      currentStatus: 'signed',
+      events: [{ description: '【MK浙北项目九部网点】的庄紫萌（18362448816）已取件,物流问题请联系' }],
+    }).status,
+    'transit',
+  );
+
+  // 3. No-code arrival at service station detects 'arrived' and extracts station (without capturing transfer hub)
+  const jdArrivalEvents = [{ description: '您的订单在京东【利辛县巩店镇服务站】投递完成，请上门提货' }];
+  assert.equal(deriveParcelStatus({ platformStatus: 'transit', events: jdArrivalEvents }).status, 'arrived');
+  assert.equal(extractStationFromTrace(jdArrivalEvents), '利辛县巩店镇服务站');
+  assert.equal(extractStationFromTrace([{ description: '已到达【宿州黄口站】' }]), '');
+
+  // 4a. JD merges first, Mi arrives second with numeric JD orderId as waybillNo
+  const poolA = [];
+  const { parcel: jdFirst } = mergeParcel(null, {
+    id: 'p-jd-1',
+    platform: 'jd',
+    accountId: 'acc-jd',
+    sourceKey: 'jd_3699460000747704_JD0272091859933',
+    waybillNo: 'JD0272091859933',
+    altWaybills: ['3699460000747704'],
+    carrier: '京东物流',
+    productTitle: '绿联光纤音频线',
+    platformStatus: 'transit',
+    events: [{ time: '2026-12-02 08:00:00', description: '运输中：到达【宿州黄口站】' }],
+  });
+  poolA.push(jdFirst);
+  const incomingMi = {
+    platform: 'mi',
+    accountId: 'acc-mi',
+    sourceKey: 'mi_3699460000747704',
+    waybillNo: '3699460000747704',
+    carrier: '京东物流',
+    platformStatus: 'delivering',
+    events: [{ time: '2026-12-02 09:00:00', description: '您的快件正在派送中，请您准备签收' }],
+  };
+  const matchA = findMatchingParcel(poolA, incomingMi);
+  assert.equal(matchA?.id, 'p-jd-1');
+  const mergedA = mergeParcel(matchA, incomingMi).parcel;
+  assert.equal(mergedA.waybillNo, 'JD0272091859933');
+  assert.deepEqual(mergedA.altWaybills, ['3699460000747704']);
+  assert.equal(mergedA.productTitle, '绿联光纤音频线');
+  assert.equal(mergedA.status, 'delivering');
+  assert.equal(mergedA.sources.length, 2);
+
+  // 4b. Reverse order: Mi merges first with orderId, JD arrives second and upgrades primary waybillNo
+  const poolB = [];
+  const { parcel: miFirst } = mergeParcel(null, { ...incomingMi, id: 'p-mi-1' });
+  poolB.push(miFirst);
+  const incomingJd = {
+    platform: 'jd',
+    accountId: 'acc-jd',
+    sourceKey: 'jd_3699460000747704_JD0272091859933',
+    waybillNo: 'JD0272091859933',
+    altWaybills: ['3699460000747704'],
+    carrier: '京东物流',
+    productTitle: '绿联光纤音频线',
+    platformStatus: 'transit',
+    events: [],
+  };
+  const matchB = findMatchingParcel(poolB, incomingJd);
+  assert.equal(matchB?.id, 'p-mi-1');
+  const mergedB = mergeParcel(matchB, incomingJd).parcel;
+  assert.equal(mergedB.waybillNo, 'JD0272091859933');
+  assert.deepEqual(mergedB.altWaybills, ['3699460000747704']);
+  assert.equal(mergedB.productTitle, '绿联光纤音频线');
 });

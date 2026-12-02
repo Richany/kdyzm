@@ -56,7 +56,7 @@ function savedState(container, accountId, password) {
 }
 async function verifyWebOnlySurface(base, cookie, readonlyMode) {
   const healthRes = await request(base, '/health', 200);
-  assert.equal(healthRes.data.version, '5.0.1');
+  assert.equal(healthRes.data.version, '5.0.2');
   assert.equal((await fetch(`${base}/`, { signal: AbortSignal.timeout(10000) })).status, 200);
   assert.equal((await fetch(`${base}/app.js`, { signal: AbortSignal.timeout(10000) })).status, 200);
   assert.equal((await fetch(`${base}/styles.css`, { signal: AbortSignal.timeout(10000) })).status, 200);
@@ -64,7 +64,7 @@ async function verifyWebOnlySurface(base, cookie, readonlyMode) {
   await request(base, '/v1/pairing-codes', 404, { method: 'POST', cookie, body: { accountIds: [] } });
   await request(base, '/v1/admin/devices', 404, { cookie });
   const { data: session } = await request(base, '/v1/web/session', 200, { cookie });
-  assert.equal(session.version, '5.0.1');
+  assert.equal(session.version, '5.0.2');
   assert.equal(session.browserLoginAvailable, true, 'Chromium must be available inside container');
   assert.equal(session.authenticated, true);
   if (readonlyMode) {

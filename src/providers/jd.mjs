@@ -188,6 +188,7 @@ async function collectJdOnce(session, maxPages) {
           normalizeIncomingRecord({
             sourceKey: waybillNo ? `jd_${ord.orderId}_${waybillNo}` : `jd_${ord.orderId}`,
             waybillNo,
+            altWaybills: waybillNo && ord.orderId && ord.orderId !== waybillNo ? [ord.orderId] : [],
             carrier,
             pickupCode,
             station: '',

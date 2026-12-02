@@ -187,3 +187,84 @@ test('lossless v1 -> v2 SQLite migration creates backup and preserves credential
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Store.reconcileParcels deduplicates split JD + Mi records, extracts missing stations, and repairs false signed', () => {
+  const store = new Store({ filename: ':memory:', key: randomBytes(32) });
+  try {
+    const jdAcc = store.saveAccount({ platform: 'jd', label: '京东', cookie: 'thor=ok_thor', enabled: true });
+    const miAcc = store.saveAccount({
+      platform: 'mi',
+      label: '小米',
+      cookie: JSON.stringify({ token: 'mi_t', cUserId: '100' }),
+      enabled: true,
+    });
+
+    // Seed pre-upgrade split JD + Mi duplicate records plus a false-signed courier-pickup parcel
+    store.upsertCollectedParcels(jdAcc.id, 'jd', [
+      {
+        sourceKey: 'jd_3697460000108821_JD0271837603707',
+        waybillNo: 'JD0271837603707',
+        carrier: '京东物流',
+        productTitle: '钢化膜',
+        platformStatus: 'transit',
+        events: [{ time: '2026-12-01 18:00:00', description: '待取件：您的订单在京东【利辛县巩店镇服务站】投递完成，请上门提货' }],
+      },
+    ]);
+    // Insert separate Mi parcel bypassing merge (simulating DB state from before cross-ID matching existed)
+    store.saveParcelRow({
+      id: 'mi-legacy-dup',
+      waybillNo: '3697460000108821',
+      carrierKey: 'JD',
+      carrierName: '京东物流',
+      status: 'arrived',
+      pickupCode: '',
+      station: '',
+      productTitle: '',
+      picked: false,
+      deleted: false,
+      createdAt: 1700000001000,
+      updatedAt: 1700000002000,
+      events: [{ time: 1700000002000, description: '您的订单在京东【利辛县巩店镇服务站】投递完成，请上门提货', provider: 'mi' }],
+      sources: [{ platform: 'mi', accountId: miAcc.id, sourceKey: 'mi_3697460000108821', status: 'arrived' }],
+    });
+    // Legacy courier origin pickup misclassified as 'signed'
+    store.saveParcelRow({
+      id: 'jt-false-signed',
+      waybillNo: 'JT5552785586345',
+      carrierKey: 'JTSD',
+      carrierName: '极兔速递',
+      status: 'signed',
+      pickupCode: '',
+      station: '',
+      productTitle: '饮料',
+      picked: false,
+      deleted: false,
+      createdAt: 1700000001000,
+      updatedAt: 1700000003000,
+      events: [{ time: 1700000003000, description: '【MK浙北项目九部网点】的庄紫萌（18362448816）已取件', provider: 'pdd' }],
+      sources: [{ platform: 'pdd', accountId: 'pdd-1', sourceKey: 'pdd_jt', status: 'transit' }],
+    });
+
+    const report = store.reconcileParcels();
+    assert.equal(report.merged, 1);
+    const list = store.listParcels();
+    assert.equal(list.length, 2);
+    const jdMerged = list.find((p) => p.waybillNo === 'JD0271837603707');
+    assert.ok(jdMerged);
+    assert.equal(jdMerged.station, '利辛县巩店镇服务站');
+    assert.equal(jdMerged.status, 'arrived');
+    assert.equal(jdMerged.sources.length, 2);
+    assert.deepEqual(jdMerged.altWaybills, ['3697460000108821']);
+    // Search matches alias order ID
+    assert.equal(store.listParcels({ q: '3697460000108821' }).length, 1);
+
+    const jtFixed = list.find((p) => p.waybillNo === 'JT5552785586345');
+    assert.equal(jtFixed.status, 'transit');
+
+    // Idempotent on second run
+    const secondRun = store.reconcileParcels();
+    assert.deepEqual(secondRun, { merged: 0, updated: 0 });
+  } finally {
+    store.close();
+  }
+});

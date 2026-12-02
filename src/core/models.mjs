@@ -118,6 +118,16 @@ export function parseTimestampMs(value) {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+const NOISE_TRACE_RE = /^快递状态已更新[，,。\s]*(?:点击查看[>》]*)?$/u;
+
+/**
+ * Return true if a trace description is a generic UI placeholder with no real logistics content.
+ */
+export function isNoiseTraceDescription(description) {
+  const s = String(description || '').trim();
+  return !s || NOISE_TRACE_RE.test(s);
+}
+
 /**
  * Normalize, deduplicate, and sort trace events newest-first (capped at 100 items).
  */
@@ -127,7 +137,7 @@ export function normalizeTraceEvents(events = []) {
   for (const raw of events) {
     if (!raw || typeof raw !== 'object') continue;
     const description = String(raw.description || raw.desc || raw.context || '').trim().slice(0, 600);
-    if (!description) continue;
+    if (isNoiseTraceDescription(description)) continue;
     const timeText = String(raw.timeText || raw.timeStr || (typeof raw.time === 'string' ? raw.time : '') || '').trim().slice(0, 80);
     const time = parseTimestampMs(raw.time) || parseTimestampMs(timeText) || 0;
     const location = String(raw.location || '').trim().slice(0, 120);

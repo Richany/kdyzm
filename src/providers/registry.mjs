@@ -200,9 +200,17 @@ export function normalizeIncomingRecord(raw) {
   const { carrierName } = normalizeCarrier(raw.carrier || '', waybillNo);
   const pickupCode = cleanPickupCode(raw.pickupCode || '');
   const arrivalAt = parseTimestampMs(raw.arrivalAt);
+  const altWaybills = [
+    ...new Set(
+      (Array.isArray(raw.altWaybills) ? raw.altWaybills : [])
+        .map(normalizeWaybill)
+        .filter((id) => Boolean(id) && id !== waybillNo),
+    ),
+  ];
   return {
     ...raw,
     waybillNo,
+    altWaybills,
     carrier: carrierName,
     pickupCode,
     arrivalAt,

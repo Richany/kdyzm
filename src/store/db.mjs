@@ -4,10 +4,11 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { decryptCookie, encryptCookie, fail, text } from './crypto.mjs';
 import { validateNotificationUrl } from '../app/notifier.mjs';
-import { findMatchingParcel, mergeParcel } from '../core/merge-engine.mjs';
-import { applyStationAliases, cleanStationName } from '../core/station.mjs';
+import { collectParcelIdentifiers, findMatchingParcel, mergeParcel } from '../core/merge-engine.mjs';
+import { applyStationAliases, cleanStationName, extractStationFromTrace } from '../core/station.mjs';
 import { cleanPickupCode, normalizeTraceEvents } from '../core/models.mjs';
-import { normalizeCarrier, normalizeWaybill } from '../core/carrier.mjs';
+import { inferCarrierFromWaybill, normalizeCarrier, normalizeWaybill } from '../core/carrier.mjs';
+import { deriveParcelStatus } from '../core/status-engine.mjs';
 import { migrateV1IfNeeded } from './migrate-v1.mjs';
 
 const SUPPORTED_PLATFORMS = new Set(['cainiao', 'fengchao', 'mi', 'taobao', 'jd', 'pdd']);
@@ -151,6 +152,7 @@ export class Store {
         CREATE INDEX IF NOT EXISTS sync_logs_at_idx ON sync_logs(at DESC);
       `);
       this.migrationReport = migrateV1IfNeeded(this);
+      this.reconcileParcels();
     } catch (error) {
       this.db.close();
       throw error;
@@ -211,16 +213,23 @@ export class Store {
       credential = encryptCookie(input.cookie, this.key, id);
     }
 
+    const nextStatus = credentialChanged
+      ? 'configured'
+      : !enabled && old?.status === 'syncing'
+        ? 'configured'
+        : old?.status || 'configured';
+    const reEnabled = Boolean(old && !old.enabled && enabled);
+
     const data = {
       id,
       platform,
       label,
       enabled,
       intervalMinutes,
-      status: credentialChanged ? 'configured' : old?.status || 'configured',
+      status: nextStatus,
       lastSuccessAt: old?.lastSuccessAt || 0,
       lastAttemptAt: credentialChanged ? 0 : old?.lastAttemptAt || 0,
-      nextSyncAt: credentialChanged ? now : old?.nextSyncAt || now,
+      nextSyncAt: credentialChanged || reEnabled ? now : old?.nextSyncAt || now,
       cookieUpdatedAt: credentialChanged ? now : old?.cookieUpdatedAt || now,
       lastKeepAliveAt: credentialChanged ? 0 : old?.lastKeepAliveAt || 0,
       consecutiveFailures: credentialChanged ? 0 : old?.consecutiveFailures || 0,
@@ -302,7 +311,7 @@ export class Store {
     const query = String(q || '').trim().toLowerCase();
     if (query) {
       list = list.filter((p) =>
-        [p.pickupCode, p.waybillNo, p.productTitle, p.station, p.carrierName, p.note]
+        [p.pickupCode, p.waybillNo, ...(Array.isArray(p.altWaybills) ? p.altWaybills : []), p.productTitle, p.station, p.carrierName, p.note]
           .filter(Boolean)
           .some((val) => String(val).toLowerCase().includes(query)),
       );
@@ -311,6 +320,129 @@ export class Store {
       ...p,
       stationDisplay: applyStationAliases(p.station || '', aliases) || p.station || '',
     }));
+  }
+
+  /**
+   * Re-normalize active/recent parcels (station extraction, courier-pickup status repair,
+   * noise trace stripping) and merge overlapping cross-channel duplicates (e.g. JD waybill +
+   * Mi numeric JD order ID) idempotently without losing sources or manual picked state.
+   */
+  reconcileParcels({ now = this.now() } = {}) {
+    const all = this.allParcels({ includeDeleted: false });
+    if (!all.length) return { merged: 0, updated: 0 };
+
+    const rankPrimary = (p) => {
+      let score = 0;
+      if (p.picked) score += 100;
+      if (inferCarrierFromWaybill(p.waybillNo)) score += 40;
+      if (p.productTitle && !/·\s*多多驿站/.test(p.productTitle)) score += 15;
+      if (p.pickupCode) score += 10;
+      if (p.station) score += 5;
+      return score;
+    };
+
+    const ordered = [...all].sort((a, b) => rankPrimary(b) - rankPrimary(a) || (a.createdAt || 0) - (b.createdAt || 0));
+    let merged = 0;
+    let updated = 0;
+
+    this.transaction(() => {
+      const kept = [];
+      for (const raw of ordered) {
+        const cleanedEvents = normalizeTraceEvents(raw.events || []);
+        const inferredStation = cleanStationName(raw.station || '') || extractStationFromTrace(cleanedEvents);
+        const ids = collectParcelIdentifiers(raw);
+        const hasActiveStationCode = (raw.sources || []).some(
+          (s) => ['cainiao', 'fengchao', 'pdd', 'mi'].includes(s.platform) && s.hasCode,
+        );
+        const rederived = deriveParcelStatus({
+          events: cleanedEvents,
+          pickupCode: raw.pickupCode,
+          picked: Boolean(raw.picked),
+          hasActiveStationCode,
+          currentStatus: raw.status || 'pending',
+        });
+
+        const match = findMatchingParcel(
+          kept,
+          {
+            waybillNo: raw.waybillNo,
+            altWaybills: ids,
+            carrier: raw.carrierKey || raw.carrierName,
+            sources: raw.sources || [],
+            sourceKey: raw.sources?.[0]?.sourceKey || '',
+          },
+          now,
+        );
+
+        if (match) {
+          let current = match;
+          const incomingSources = Array.isArray(raw.sources) && raw.sources.length ? raw.sources : [{ platform: 'manual', sourceKey: raw.waybillNo || raw.id }];
+          for (let i = 0; i < incomingSources.length; i++) {
+            const s = incomingSources[i];
+            const res = mergeParcel(
+              current,
+              {
+                platform: s.platform,
+                accountId: s.accountId || '',
+                accountLabel: s.accountLabel || '',
+                sourceKey: s.sourceKey || raw.waybillNo || raw.id,
+                waybillNo: raw.waybillNo,
+                altWaybills: ids,
+                carrier: raw.carrierKey || raw.carrierName,
+                pickupCode: i === 0 ? raw.pickupCode : '',
+                station: i === 0 ? inferredStation : s.station || '',
+                productTitle: i === 0 ? raw.productTitle : s.productTitle || '',
+                productImage: i === 0 ? raw.productImage : '',
+                platformStatus: s.status || raw.status,
+                arrivalAt: raw.arrivalAt || 0,
+                events: i === 0 ? cleanedEvents : [],
+                note: raw.note || '',
+              },
+              { now: Math.max(match.updatedAt || 0, raw.updatedAt || 0) || now },
+            );
+            current = res.parcel;
+          }
+          if (raw.picked && !current.picked) {
+            current.picked = true;
+            current.pickedAt = raw.pickedAt || now;
+            current.status = 'picked';
+          }
+          current.createdAt = Math.min(match.createdAt || now, raw.createdAt || now);
+          current.updatedAt = Math.max(match.updatedAt || 0, raw.updatedAt || 0) || now;
+          const idx = kept.indexOf(match);
+          kept[idx] = current;
+          this.saveParcelRow(current);
+          this.db.prepare('DELETE FROM parcels WHERE id=?').run(raw.id);
+          merged++;
+          continue;
+        }
+
+        const nextAlt = ids.filter((id) => id !== normalizeWaybill(raw.waybillNo) && !id.includes('*') && id.length >= 8);
+        const changed =
+          inferredStation !== (raw.station || '') ||
+          rederived.status !== raw.status ||
+          cleanedEvents.length !== (raw.events || []).length ||
+          JSON.stringify(nextAlt) !== JSON.stringify(raw.altWaybills || []);
+
+        if (changed) {
+          const repaired = {
+            ...raw,
+            altWaybills: nextAlt,
+            station: inferredStation,
+            status: rederived.status,
+            exception: rederived.exception,
+            events: cleanedEvents,
+          };
+          kept.push(repaired);
+          this.saveParcelRow(repaired);
+          updated++;
+        } else {
+          kept.push(raw);
+        }
+      }
+    });
+
+    return { merged, updated };
   }
 
   parcel(id) {

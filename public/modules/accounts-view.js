@@ -428,8 +428,10 @@ export function renderAccountsView(container, state, actions) {
   const ecommerce = accounts.filter((a) => PLATFORM_META[a.platform]?.group !== 'aggregator');
 
   const renderCard = (a) => {
-    const statusLabel =
-      a.status === 'ok'
+    const isEnabled = a.enabled !== false;
+    const statusLabel = !isEnabled
+      ? '已停用'
+      : a.status === 'ok'
         ? '运行正常'
         : a.status === 'expired'
           ? '登录已失效'
@@ -438,11 +440,12 @@ export function renderAccountsView(container, state, actions) {
             : a.status === 'warning'
               ? '暂有波动'
               : '已配置';
+    const dotClass = !isEnabled ? 'disabled' : a.status || 'configured';
     return `
-      <article class="card">
+      <article class="card ${isEnabled ? '' : 'card-disabled'}">
         <div class="row" style="justify-content:space-between">
           <div class="row" style="gap:8px">
-            <span class="health-dot dot-${escapeHtml(a.status || 'configured')}"></span>
+            <span class="health-dot dot-${escapeHtml(dotClass)}"></span>
             <strong>${escapeHtml(a.label)}</strong>
             <span class="src-tag">${escapeHtml(PLATFORM_META[a.platform]?.name || a.platform)}</span>
           </div>
@@ -451,14 +454,16 @@ export function renderAccountsView(container, state, actions) {
         <div class="muted">
           上次成功：${formatTimeAgo(a.lastSuccessAt)} · 上次采集 ${a.lastParcelCount || 0} 件
         </div>
-        ${a.error ? `<div style="font-size:12.5px;color:var(--red)">${escapeHtml(a.error)}</div>` : ''}
+        ${!isEnabled ? '<div class="muted">已临时禁用：暂停自动同步、保活与掉线提醒（保留历史包裹）</div>' : ''}
+        ${isEnabled && a.error ? `<div style="font-size:12.5px;color:var(--red)">${escapeHtml(a.error)}</div>` : ''}
         ${
-          a.warnings?.length
+          isEnabled && a.warnings?.length
             ? `<div style="font-size:12px;color:var(--amber)">${a.warnings.map(escapeHtml).join('；')}</div>`
             : ''
         }
         <div class="row" style="margin-top:auto">
           <button class="btn btn-soft btn-sm" data-acc-sync="${escapeHtml(a.id)}">同步</button>
+          <button class="btn ${isEnabled ? '' : 'btn-primary'} btn-sm" data-acc-toggle="${escapeHtml(a.id)}">${isEnabled ? '停用' : '启用'}</button>
           <button class="btn btn-sm" data-acc-reauth="${escapeHtml(a.id)}">重登</button>
           ${a.platform === 'mi' ? `<button class="btn btn-sm" data-acc-phones="${escapeHtml(a.id)}">手机号</button>` : ''}
           <button class="btn btn-ghost btn-sm" data-acc-del="${escapeHtml(a.id)}" style="margin-left:auto;color:var(--red)">删除</button>
@@ -512,6 +517,26 @@ export function renderAccountsView(container, state, actions) {
       } catch (err) {
         showToast(err.message);
         actions.reload();
+      }
+    });
+  });
+
+  container.querySelectorAll('[data-acc-toggle]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const acc = accounts.find((a) => a.id === btn.dataset.accToggle);
+      if (!acc) return;
+      const nextEnabled = acc.enabled === false;
+      btn.disabled = true;
+      try {
+        await apiFetch(`/v1/accounts/${encodeURIComponent(acc.id)}`, {
+          method: 'PATCH',
+          body: { enabled: nextEnabled },
+        });
+        showToast(nextEnabled ? `已启用「${acc.label}」` : `已临时禁用「${acc.label}」`);
+        actions.reload();
+      } catch (err) {
+        btn.disabled = false;
+        showToast(err.message);
       }
     });
   });

@@ -1,4 +1,11 @@
-import { carrierKey, carrierDisplayName, normalizeCarrier, normalizeWaybill } from './carrier.mjs';
+import {
+  carrierKey,
+  carrierDisplayName,
+  extractEmbeddedAltWaybills,
+  normalizeCarrier,
+  normalizeWaybill,
+  preferPrimaryWaybill,
+} from './carrier.mjs';
 import {
   PRIORITY_PICKUP_PLATFORMS,
   PRIORITY_PRODUCT_PLATFORMS,
@@ -6,7 +13,7 @@ import {
   normalizeImageUrl,
   normalizeTraceEvents,
 } from './models.mjs';
-import { cleanStationName, pickBetterStation } from './station.mjs';
+import { cleanStationName, extractStationFromTrace, pickBetterStation } from './station.mjs';
 import { deriveParcelStatus } from './status-engine.mjs';
 
 const RECENT_MATCH_WINDOW_MS = 45 * 24 * 60 * 60 * 1000;
@@ -54,10 +61,24 @@ function compatibleCarriers(aCarrier, bCarrier) {
 }
 
 /**
+ * Collect all normalized waybill & order-ID identifiers associated with a parcel or incoming record.
+ */
+export function collectParcelIdentifiers(record) {
+  if (!record || typeof record !== 'object') return [];
+  const raw = [
+    record.waybillNo,
+    ...(Array.isArray(record.altWaybills) ? record.altWaybills : []),
+    ...extractEmbeddedAltWaybills(record.sourceKey),
+    ...(Array.isArray(record.sources) ? record.sources.flatMap((s) => extractEmbeddedAltWaybills(s?.sourceKey)) : []),
+  ];
+  return [...new Set(raw.map(normalizeWaybill).filter(Boolean))];
+}
+
+/**
  * Find the matching existing parcel in the unified pool for an incoming record.
  * Order of precedence:
  * 1. Same platform + accountId + sourceKey (authoritative source update)
- * 2. Exact normalized waybill match (active or recent <= 45d)
+ * 2. Exact normalized waybill or cross-channel alias/order-ID match (active or recent <= 45d)
  * 3. Unique masked-waybill match with compatible carrier
  */
 export function findMatchingParcel(existingParcels, incoming, now = Date.now()) {
@@ -76,15 +97,16 @@ export function findMatchingParcel(existingParcels, incoming, now = Date.now()) 
     if (bySource) return bySource;
   }
 
+  const incomingIds = collectParcelIdentifiers(incoming);
+  if (!incomingIds.length) return null;
   const waybill = normalizeWaybill(incoming.waybillNo);
-  if (!waybill) return null;
 
   const eligible = existingParcels.filter(
     (p) => !p.deleted && (p.status !== 'picked' || now - (p.updatedAt || 0) <= RECENT_MATCH_WINDOW_MS),
   );
 
   // Exact full-waybill match (ignoring masked)
-  if (!waybill.includes('*')) {
+  if (waybill && !waybill.includes('*')) {
     const exactMatches = eligible.filter(
       (p) => normalizeWaybill(p.waybillNo) === waybill && compatibleCarriers(p.carrierKey || p.carrier, incoming.carrier),
     );
@@ -93,6 +115,22 @@ export function findMatchingParcel(existingParcels, incoming, now = Date.now()) 
       return exactMatches.find((p) => p.status !== 'picked') || exactMatches[0];
     }
   }
+
+  // Cross-identifier match (e.g. JD waybill + JD orderId matching Mi aggregator's JD orderId)
+  const unmaskedLongIncoming = incomingIds.filter((id) => !id.includes('*') && id.length >= 8);
+  if (unmaskedLongIncoming.length) {
+    const aliasMatches = eligible.filter((p) => {
+      if (!compatibleCarriers(p.carrierKey || p.carrier, incoming.carrier)) return false;
+      const targetIds = collectParcelIdentifiers(p).filter((id) => !id.includes('*') && id.length >= 8);
+      return unmaskedLongIncoming.some((id) => targetIds.includes(id));
+    });
+    if (aliasMatches.length === 1) return aliasMatches[0];
+    if (aliasMatches.length > 1) {
+      return aliasMatches.find((p) => p.status !== 'picked') || aliasMatches[0];
+    }
+  }
+
+  if (!waybill) return null;
 
   // Masked-waybill match: must match strictly 1 active/recent parcel to avoid false merges
   const maskedCandidates = eligible.filter((p) => {
@@ -114,11 +152,15 @@ export function mergeParcel(existing, incoming, { now = Date.now() } = {}) {
   const incomingWaybill = normalizeWaybill(incoming.waybillNo);
   const existingWaybill = existing ? normalizeWaybill(existing.waybillNo) : '';
 
-  // Prefer unmasked full tracking number
-  let finalWaybill = existingWaybill || incomingWaybill;
-  if (incomingWaybill && (!existingWaybill || (existingWaybill.includes('*') && !incomingWaybill.includes('*')))) {
-    finalWaybill = incomingWaybill;
-  }
+  // Prefer unmasked full tracking number and carrier-prefixed waybill over pure numeric order ID
+  const finalWaybill = preferPrimaryWaybill(existingWaybill, incomingWaybill);
+  const altWaybills = [
+    ...new Set(
+      [...collectParcelIdentifiers(existing), ...collectParcelIdentifiers(incoming)].filter(
+        (id) => id !== finalWaybill && !id.includes('*') && id.length >= 8,
+      ),
+    ),
+  ].slice(0, 16);
 
   const { carrierKey: resolvedCarrierKey, carrierName: resolvedCarrierName } = normalizeCarrier(
     incoming.carrier || existing?.carrierName || existing?.carrierKey,
@@ -189,16 +231,16 @@ export function mergeParcel(existing, incoming, { now = Date.now() } = {}) {
     }
   }
 
-  const incStation = cleanStationName(incoming.station || '');
-  const preferIncStation =
-    platformRank(nextSource.platform, PRIORITY_PICKUP_PLATFORMS) <=
-    platformRank(codeSource, PRIORITY_PICKUP_PLATFORMS);
-  const finalStation = pickBetterStation(existing?.station || '', incStation, preferIncStation);
-
   const mergedEvents = normalizeTraceEvents([
     ...(Array.isArray(incoming.events) ? incoming.events : []),
     ...(Array.isArray(existing?.events) ? existing.events : []),
   ]);
+
+  const incStation = cleanStationName(incoming.station || '') || extractStationFromTrace(mergedEvents);
+  const preferIncStation =
+    platformRank(nextSource.platform, PRIORITY_PICKUP_PLATFORMS) <=
+    platformRank(codeSource, PRIORITY_PICKUP_PLATFORMS);
+  const finalStation = pickBetterStation(existing?.station || '', incStation, preferIncStation);
 
   const hasActiveStationCode = sources.some(
     (s) => ['cainiao', 'fengchao', 'pdd', 'mi'].includes(s.platform) && s.hasCode,
@@ -223,6 +265,7 @@ export function mergeParcel(existing, incoming, { now = Date.now() } = {}) {
   const parcel = {
     id: existing?.id || String(incoming.id || ''),
     waybillNo: finalWaybill,
+    altWaybills,
     carrierKey: finalCarrierKey,
     carrierName: finalCarrierName || '快递',
     status: nextStatus,

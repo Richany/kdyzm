@@ -62,6 +62,11 @@ export function openParcelDrawer(parcel, { session, onUpdated, requireAuthPrompt
           <div><span class="muted">商品：</span>${escapeHtml(parcel.productTitle || '未获取商品名称')}</div>
           <div><span class="muted">驿站/柜：</span>${escapeHtml(station)}</div>
           <div><span class="muted">运单号：</span><span class="mono">${escapeHtml(parcel.waybillNo || '暂无')}</span></div>
+          ${
+            Array.isArray(parcel.altWaybills) && parcel.altWaybills.length
+              ? `<div><span class="muted">关联单号：</span><span class="mono">${escapeHtml(parcel.altWaybills.join(', '))}</span></div>`
+              : ''
+          }
           <div><span class="muted">备注：</span>${escapeHtml(parcel.note || '无')}</div>
         </div>
         <div class="row">
@@ -148,16 +153,29 @@ function isArchivedParcel(p) {
   return Boolean(p.picked || p.status === 'picked' || (p.status === 'signed' && !p.pickupCode));
 }
 
+function isArrivedParcel(p) {
+  return Boolean(p.status === 'arrived' || p.pickupCode);
+}
+
+function parcelUrgencyRank(p) {
+  if (isArrivedParcel(p)) return 0;
+  if (p.status === 'delivering') return 1;
+  if (p.status === 'transit') return 2;
+  if (p.status === 'pending') return 3;
+  return 4;
+}
+
 export function renderParcelsView(container, state, actions) {
   const { parcels, accounts, filter, groupByStation, session } = state;
 
   const activeParcels = parcels.filter((p) => !isArchivedParcel(p));
-  const arrivedCount = activeParcels.filter((p) => p.status === 'arrived' || p.pickupCode).length;
-  const deliveringCount = activeParcels.filter((p) => p.status === 'delivering').length;
-  const transitCount = activeParcels.filter((p) => ['transit', 'pending'].includes(p.status) && !p.pickupCode).length;
-  const expiredAccounts = (accounts || []).filter((a) => a.status === 'expired');
+  const arrivedCount = activeParcels.filter(isArrivedParcel).length;
+  const deliveringCount = activeParcels.filter((p) => !isArrivedParcel(p) && p.status === 'delivering').length;
+  const transitCount = activeParcels.filter((p) => !isArrivedParcel(p) && ['transit', 'pending'].includes(p.status)).length;
+  const expiredAccounts = (accounts || []).filter((a) => a.enabled !== false && a.status === 'expired');
 
   const cardHtml = (p) => {
+    const isArrived = isArrivedParcel(p);
     const hrs = dwellHours(p);
     const dwellBadge = hrs >= 24 ? `<span class="dwell-warn">已放 ${Math.floor(hrs / 24)} 天</span>` : '';
     const srcTags = [...new Set((p.sources || []).map((s) => PLATFORM_LABELS[s.platform] || s.platform))]
@@ -168,16 +186,18 @@ export function renderParcelsView(container, state, actions) {
       ? `<img class="parcel-thumb" src="${escapeHtml(p.productImage)}" alt="" loading="lazy">`
       : `<div class="parcel-thumb">${escapeHtml((p.carrierName || '快').slice(0, 1))}</div>`;
     const latestTrace = p.events?.[0]?.description || '';
+    const chipLabel = isArrived && !p.pickupCode ? '待取件（无取件码）' : STATUS_TEXT[p.status] || '运输中';
+    const cardStateClass = isArrived ? 'card-arrived' : p.status === 'delivering' ? 'card-delivering' : '';
 
     return `
-      <article class="parcel-card" data-parcel-id="${escapeHtml(p.id)}">
+      <article class="parcel-card ${cardStateClass}" data-parcel-id="${escapeHtml(p.id)}">
         ${thumb}
         <div class="parcel-body">
           <div class="parcel-top">
             ${
               p.pickupCode
                 ? `<button class="code-btn" data-copy-code="${escapeHtml(p.pickupCode)}" title="点击复制取件码">${escapeHtml(p.pickupCode)}</button>`
-                : `<span class="status-chip status-${escapeHtml(p.status)}">${escapeHtml(STATUS_TEXT[p.status] || '运输中')}</span>`
+                : `<span class="status-chip status-${escapeHtml(isArrived ? 'arrived' : p.status)}">${escapeHtml(chipLabel)}</span>`
             }
             <div class="row" style="gap:4px">
               ${dwellBadge}
@@ -236,7 +256,8 @@ export function renderParcelsView(container, state, actions) {
       <div class="pill-tabs" role="tablist">
         <button class="pill-tab ${filter === 'active' ? 'active' : ''}" data-filter="active">待处理 (${activeParcels.length})</button>
         <button class="pill-tab ${filter === 'arrived' ? 'active' : ''}" data-filter="arrived">待取 (${arrivedCount})</button>
-        <button class="pill-tab ${filter === 'transit' ? 'active' : ''}" data-filter="transit">在途 (${deliveringCount + transitCount})</button>
+        <button class="pill-tab ${filter === 'delivering' ? 'active' : ''}" data-filter="delivering">派送中 (${deliveringCount})</button>
+        <button class="pill-tab ${filter === 'transit' ? 'active' : ''}" data-filter="transit">在途 (${transitCount})</button>
         <button class="pill-tab ${filter === 'picked' ? 'active' : ''}" data-filter="picked">已取归档</button>
       </div>
       <div class="row" style="flex:1;justify-content:flex-end">
@@ -257,30 +278,56 @@ export function renderParcelsView(container, state, actions) {
     const visible = parcels.filter((p) => {
       const archived = isArchivedParcel(p);
       if (filter === 'arrived') {
-        if (archived || (p.status !== 'arrived' && !p.pickupCode)) return false;
+        if (archived || !isArrivedParcel(p)) return false;
+      } else if (filter === 'delivering') {
+        if (archived || isArrivedParcel(p) || p.status !== 'delivering') return false;
       } else if (filter === 'transit') {
-        if (archived || !['delivering', 'transit', 'pending'].includes(p.status) || p.pickupCode) return false;
+        if (archived || isArrivedParcel(p) || !['transit', 'pending'].includes(p.status)) return false;
       } else if (filter === 'picked') {
         if (!archived) return false;
       } else {
         if (archived) return false;
       }
       if (!query) return true;
-      return [p.pickupCode, p.waybillNo, p.productTitle, p.stationDisplay, p.station, p.carrierName, p.note]
+      return [
+        p.pickupCode,
+        p.waybillNo,
+        ...(Array.isArray(p.altWaybills) ? p.altWaybills : []),
+        p.productTitle,
+        p.stationDisplay,
+        p.station,
+        p.carrierName,
+        p.note,
+      ]
         .filter(Boolean)
         .some((v) => String(v).toLowerCase().includes(query));
     });
 
+    visible.sort((a, b) => parcelUrgencyRank(a) - parcelUrgencyRank(b) || (b.updatedAt || 0) - (a.updatedAt || 0));
+
     const groups = new Map();
     if (groupByStation && filter !== 'picked') {
       for (const p of visible) {
-        const key = p.stationDisplay || p.station || (p.status === 'delivering' ? '派送中' : '在途 / 未分配驿站');
+        const fallbackGroup = isArrivedParcel(p)
+          ? '待取件（暂未识别驿站）'
+          : p.status === 'delivering'
+            ? '派送中（快递员配送）'
+            : p.status === 'pending'
+              ? '待发货 / 待揽收'
+              : '运输中';
+        const key = p.stationDisplay || p.station || fallbackGroup;
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(p);
       }
     } else {
       groups.set('', visible);
     }
+
+    const sortedGroups = [...groups.entries()].sort(([, aItems], [, bItems]) => {
+      const aRank = Math.min(...aItems.map(parcelUrgencyRank));
+      const bRank = Math.min(...bItems.map(parcelUrgencyRank));
+      return aRank - bRank;
+    });
 
     region.innerHTML =
       visible.length === 0
@@ -289,7 +336,7 @@ export function renderParcelsView(container, state, actions) {
             <div style="font-weight:600;margin-bottom:4px">当前筛选下没有包裹</div>
             <div class="muted">${session.authenticated ? '点击右上角「+ 短信/单号」录入或前往「账号」绑定平台。' : '局域网只读视图：登录后可录入短信单号、管理账号或立即同步。'}</div>
           </div>`
-        : [...groups.entries()]
+        : sortedGroups
             .map(
               ([stationName, items]) => `
             <section class="station-group">

@@ -1,18 +1,61 @@
 import { cleanPickupCode, isFilteredNonParcelOrder, normalizeImageUrl, normalizeTraceEvents } from '../core/models.mjs';
 import {
-  ANDROID_MOBILE_UA,
   CHROMIUM_LAUNCH_ARGS,
+  DESKTOP_UA,
   findChromiumExecutable,
   seedCookiesIntoContext,
 } from './browser-pool.mjs';
-import { CollectorError, MOBILE_UA, normalizeIncomingRecord, withCookies } from './registry.mjs';
+import { CollectorError, formatCookieHeader, normalizeIncomingRecord, withCookies } from './registry.mjs';
 
 const asText = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
 const asList = (v) => (Array.isArray(v) ? v : []);
 
+export const JD_LOGIN_SERVICE_URL = 'https://passport.jd.com/loginservice.aspx?method=Login&callback=jsonpLogin';
+export const JD_COOKIE_URLS = [
+  'https://jd.com',
+  'https://order.jd.com',
+  'https://home.jd.com',
+  'https://passport.jd.com',
+  'https://api.m.jd.com',
+  'https://details.jd.com',
+  'https://m.jd.com',
+];
+
+function extractCookieValue(cookieHeader, name) {
+  const target = `${name}=`;
+  for (const part of String(cookieHeader || '').split(';')) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(target)) return trimmed.slice(target.length).trim();
+  }
+  return '';
+}
+
+function extractJdAuthTokens(cookieHeader) {
+  return {
+    thor: extractCookieValue(cookieHeader, 'thor'),
+    lightKey: extractCookieValue(cookieHeader, 'light_key'),
+    ptKey: extractCookieValue(cookieHeader, 'pt_key'),
+  };
+}
+
+function parseJsonpPayload(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return null;
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try {
+    return JSON.parse(text.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+}
+
 function jdCheck(data) {
   if (String(data?.code) === '3') {
-    throw new CollectorError('ACCOUNT_EXPIRED', '京东登录态已失效，请重新扫码或通过书签同步', { safeReason: 'jd_session_expired' });
+    throw new CollectorError('ACCOUNT_EXPIRED', '京东登录态已失效，请在「账号」重登（推荐短信登录或粘贴电脑 Cookie）', {
+      safeReason: 'jd_session_expired',
+    });
   }
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
     throw new CollectorError('UPSTREAM_ERROR', '京东返回结构已变化');
@@ -43,6 +86,8 @@ async function jdApiRequest(session, functionId, input, detail = false) {
     t: String(session.now()),
     functionId,
   });
+  const eidToken = extractCookieValue(session.cookie, '3AB9D23F7A4B3CSS');
+  if (eidToken) query.set('x-api-eid-token', eidToken);
   if (detail) query.set('body', JSON.stringify(input));
 
   const resp = await session.fetchImpl(`https://api.m.jd.com/api?${query}`, {
@@ -50,7 +95,9 @@ async function jdApiRequest(session, functionId, input, detail = false) {
     redirect: 'error',
     signal: AbortSignal.timeout(20_000),
     headers: {
-      'User-Agent': MOBILE_UA,
+      'User-Agent': DESKTOP_UA,
+      Accept: 'application/json, text/plain, */*',
+      'Accept-Language': 'zh-CN,zh;q=0.9',
       Origin: detail ? 'https://details.jd.com' : 'https://order.jd.com',
       Referer: detail ? 'https://details.jd.com/' : 'https://order.jd.com/center/list.action',
       'Content-Type': 'application/x-www-form-urlencoded',
@@ -74,8 +121,7 @@ async function jdApiRequest(session, functionId, input, detail = false) {
   return jdCheck(parsed);
 }
 
-export async function collectJd(cookie, { fetchImpl = fetch, now = Date.now, onCookieRefresh, maxPages = 3 } = {}) {
-  const session = { cookie, fetchImpl, now, onCookieRefresh };
+async function collectJdOnce(session, maxPages) {
   const warnings = [];
   const activeOrders = [];
   const seen = new Set();
@@ -161,11 +207,159 @@ export async function collectJd(cookie, { fetchImpl = fetch, now = Date.now, onC
   return { parcels, refreshedCookie: session.cookie, warnings: [...new Set(warnings)] };
 }
 
+async function checkJdPassportSession(cookie, { fetchImpl = fetch } = {}) {
+  try {
+    const resp = await fetchImpl(JD_LOGIN_SERVICE_URL, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(15_000),
+      headers: {
+        'User-Agent': DESKTOP_UA,
+        Accept: '*/*',
+        'Accept-Language': 'zh-CN,zh;q=0.9',
+        Referer: 'https://www.jd.com/',
+        Cookie: cookie,
+      },
+    });
+    if (resp.status === 429 || resp.status === 403) {
+      return { state: 'rate_limited', status: resp.status };
+    }
+    if (resp.status === 401) return { state: 'expired' };
+    if (resp.status >= 300 && resp.status < 400) {
+      const loc = resp.headers.get('location') || '';
+      return /plogin\.m\.jd\.com|passport\.jd\.com/i.test(loc) ? { state: 'expired' } : { state: 'unknown' };
+    }
+    if (!resp.ok) return { state: 'unknown' };
+    const parsed = parseJsonpPayload(await resp.text());
+    if (parsed?.Identity && typeof parsed.Identity === 'object') {
+      if (parsed.Identity.IsAuthenticated === true) {
+        // Only apply Set-Cookie when Passport confirms the session is still authenticated
+        const nextCookie = withCookies(cookie, resp.headers);
+        return { state: 'ok', rotatedCookie: nextCookie !== cookie ? nextCookie : '' };
+      }
+      if (parsed.Identity.IsAuthenticated === false) {
+        return { state: 'expired' };
+      }
+    }
+    return { state: 'unknown' };
+  } catch {
+    return { state: 'network_error' };
+  }
+}
+
 /**
- * Dual-probe JD heartbeat: verifies PC order API & trade order portal; only clear login-required
- * signals count as `auth_expired` so transient portal hiccups don't trigger false expiry alerts.
+ * Attempt silent SSO renewal through an existing persistent Chromium profile when `api.m.jd.com`
+ * returns expired; returns fresh cookies only when JD confirms active session or rotates tokens.
  */
-export async function keepAliveJd(cookie, { fetchImpl = fetch, now = Date.now } = {}) {
+export async function recoverJdSession(accountId, deadCookie, { browserPool, fetchImpl = fetch, now = Date.now } = {}) {
+  if (!accountId || !browserPool?.hasProfile?.(accountId) || browserPool?.isLocked?.(accountId)) return '';
+  const executablePath = findChromiumExecutable();
+  if (!executablePath) return '';
+
+  const oldAuth = extractJdAuthTokens(deadCookie);
+  return browserPool.withLock(accountId, async () => {
+    const profileDir = browserPool.profilePath(accountId);
+    if (!profileDir) return '';
+    const { chromium } = await import('playwright-core');
+    const context = await chromium.launchPersistentContext(profileDir, {
+      executablePath,
+      headless: true,
+      args: CHROMIUM_LAUNCH_ARGS,
+      viewport: { width: 1080, height: 720 },
+      userAgent: DESKTOP_UA,
+      locale: 'zh-CN',
+      timezoneId: 'Asia/Shanghai',
+    });
+    try {
+      await context.addInitScript(() => {
+        Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+      });
+      const page = context.pages()[0] || (await context.newPage());
+      await page.goto('https://order.jd.com/center/list.action', { waitUntil: 'domcontentloaded', timeout: 20_000 }).catch(() => {});
+      await page.waitForTimeout(1500);
+      if (/(?:passport|plogin\.m|aq)\.jd\.com/i.test(page.url())) return '';
+      const cookies = await context.cookies(JD_COOKIE_URLS);
+      const valid = cookies.filter((c) => c?.name && c?.value && (!c.expires || c.expires <= 0 || c.expires * 1000 > now()));
+      const nextCookie = formatCookieHeader(valid);
+      const nextAuth = extractJdAuthTokens(nextCookie);
+      if (!nextAuth.thor && !nextAuth.lightKey && !nextAuth.ptKey) return '';
+      const changed =
+        (nextAuth.thor && nextAuth.thor !== oldAuth.thor) ||
+        (nextAuth.lightKey && nextAuth.lightKey !== oldAuth.lightKey) ||
+        (nextAuth.ptKey && nextAuth.ptKey !== oldAuth.ptKey);
+      if (!changed) {
+        const probe = await checkJdPassportSession(nextCookie, { fetchImpl });
+        if (probe.state !== 'ok') return '';
+      }
+      return nextCookie;
+    } catch {
+      return '';
+    } finally {
+      await context.close().catch(() => {});
+    }
+  });
+}
+
+async function tryRecoverAndRefresh({
+  accountId = '',
+  deadCookie = '',
+  browserPool = null,
+  fetchImpl = fetch,
+  now = Date.now,
+  onCookieRefresh,
+  recoverImpl = recoverJdSession,
+}) {
+  const recovered = await recoverImpl(accountId, deadCookie, { browserPool, fetchImpl, now });
+  if (recovered && recovered !== deadCookie) {
+    onCookieRefresh?.(recovered);
+    return recovered;
+  }
+  return '';
+}
+
+export async function collectJd(
+  cookie,
+  { fetchImpl = fetch, now = Date.now, onCookieRefresh, maxPages = 3, accountId = '', browserPool = null, recoverImpl = recoverJdSession } = {},
+) {
+  const session = { cookie, fetchImpl, now, onCookieRefresh };
+  try {
+    return await collectJdOnce(session, maxPages);
+  } catch (err) {
+    if (err?.code === 'ACCOUNT_EXPIRED') {
+      const recovered = await tryRecoverAndRefresh({
+        accountId,
+        deadCookie: session.cookie,
+        browserPool,
+        fetchImpl,
+        now,
+        onCookieRefresh,
+        recoverImpl,
+      });
+      if (recovered) {
+        return collectJdOnce({ cookie: recovered, fetchImpl, now, onCookieRefresh }, maxPages);
+      }
+    }
+    throw err;
+  }
+}
+
+/**
+ * Lightweight JD heartbeat: checks `passport.jd.com/loginservice.aspx` first to avoid unnecessary
+ * `api.m.jd.com` traffic, falls back to `pcorder_center_list` confirmation, and attempts persistent
+ * browser SSO recovery before reporting `auth_expired`.
+ */
+export async function keepAliveJd(
+  cookie,
+  { fetchImpl = fetch, now = Date.now, accountId = '', browserPool = null, onCookieRefresh, recoverImpl = recoverJdSession } = {},
+) {
+  const probe = await checkJdPassportSession(cookie, { fetchImpl });
+  if (probe.state === 'ok') {
+    return { ok: true, outcome: 'ok', rotatedCookie: probe.rotatedCookie || '' };
+  }
+  if (probe.state === 'rate_limited') {
+    return { ok: false, outcome: 'rate_limited', error: '京东探活触发频率限制或风控' };
+  }
+
   let latestCookie = cookie;
   const session = {
     cookie,
@@ -173,6 +367,7 @@ export async function keepAliveJd(cookie, { fetchImpl = fetch, now = Date.now } 
     now,
     onCookieRefresh: (c) => {
       latestCookie = c;
+      onCookieRefresh?.(c);
     },
   };
   try {
@@ -180,22 +375,26 @@ export async function keepAliveJd(cookie, { fetchImpl = fetch, now = Date.now } 
     return { ok: true, outcome: 'ok', rotatedCookie: latestCookie !== cookie ? latestCookie : '' };
   } catch (err) {
     if (err?.code === 'ACCOUNT_EXPIRED') {
-      // Secondary probe against trade portal to double-confirm auth failure
-      try {
-        const probe = await fetchImpl('https://trade.m.jd.com/order/orderlist_jdm.shtml', {
-          method: 'GET',
-          redirect: 'manual',
-          signal: AbortSignal.timeout(15_000),
-          headers: { 'User-Agent': MOBILE_UA, Cookie: cookie },
-        });
-        const loc = probe.headers.get('location') || '';
-        if (probe.status === 401 || /plogin\.m\.jd\.com|passport\.jd\.com/i.test(loc)) {
-          return { ok: false, outcome: 'auth_expired', error: err.message };
+      const recovered = await tryRecoverAndRefresh({
+        accountId,
+        deadCookie: latestCookie,
+        browserPool,
+        fetchImpl,
+        now,
+        onCookieRefresh: session.onCookieRefresh,
+        recoverImpl,
+      });
+      if (recovered) {
+        try {
+          await jdApiRequest({ cookie: recovered, fetchImpl, now, onCookieRefresh: session.onCookieRefresh }, 'pcorder_center_list', { page: 1, d: 1, s: 4096 }, false);
+          return { ok: true, outcome: 'ok', rotatedCookie: latestCookie };
+        } catch (retryErr) {
+          if (retryErr?.code !== 'ACCOUNT_EXPIRED') {
+            return { ok: false, outcome: 'network_error', error: retryErr?.message || '京东恢复校验异常' };
+          }
         }
-        return { ok: false, outcome: 'auth_expired', error: err.message };
-      } catch {
-        return { ok: false, outcome: 'network_error', error: err.message };
       }
+      return { ok: false, outcome: 'auth_expired', error: err.message };
     }
     if (err?.code === 'UPSTREAM_RATE_LIMITED' || err?.code === 'UPSTREAM_BLOCKED') {
       return { ok: false, outcome: 'rate_limited', error: err.message };
@@ -225,7 +424,7 @@ export async function fetchJdIdentityCode(accountId, cookie, { browserPool, now 
     try {
       const context = await browser.newContext({
         viewport: { width: 390, height: 640 },
-        userAgent: ANDROID_MOBILE_UA,
+        userAgent: DESKTOP_UA,
         locale: 'zh-CN',
         timezoneId: 'Asia/Shanghai',
       });

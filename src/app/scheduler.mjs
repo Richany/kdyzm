@@ -1,5 +1,5 @@
 import {
-  adaptiveSyncIntervalMinutes,
+  accountSyncIntervalMinutes,
   evaluateHealthOutcome,
   planKeepAlive,
 } from '../core/keepalive-plan.mjs';
@@ -46,7 +46,7 @@ export function createScheduler({
       case 'taobao':
         return collectTaobao(cookie, { fetchImpl, now, onCookieRefresh });
       case 'jd':
-        return collectJd(cookie, { fetchImpl, now, onCookieRefresh });
+        return collectJd(cookie, { fetchImpl, now, onCookieRefresh, accountId: account.id, browserPool });
       case 'pdd':
         return collectPdd(account.id, cookie, { fetchImpl, now, onCookieRefresh });
       default:
@@ -65,7 +65,7 @@ export function createScheduler({
       case 'mi':
         return keepAliveMi(cookie, { fetchImpl, now });
       case 'jd':
-        return keepAliveJd(cookie, { fetchImpl, now });
+        return keepAliveJd(cookie, { fetchImpl, now, accountId: account.id, browserPool });
       default:
         return { ok: true, outcome: 'ok' };
     }
@@ -102,7 +102,14 @@ export function createScheduler({
         error: '',
         warnings: result.warnings || [],
         lastParcelCount: parcelsList.length,
-        nextSyncAt: finishedAt + adaptiveSyncIntervalMinutes(store.listParcels({ includePicked: false })) * 60_000,
+        nextSyncAt:
+          finishedAt +
+          accountSyncIntervalMinutes({
+            platform: account.platform,
+            parcels: store.listParcels({ includePicked: false }),
+            now: finishedAt,
+          }) *
+            60_000,
       });
 
       store.recordSyncLog({
@@ -191,12 +198,13 @@ export function createScheduler({
     if (stopped || !config.autoSyncEnabled) return;
     const t = now();
     const accounts = store.accounts().filter((a) => a.enabled);
-    const adaptiveMin = adaptiveSyncIntervalMinutes(store.listParcels({ includePicked: false }));
+    const activeParcels = store.listParcels({ includePicked: false });
 
     for (const acc of accounts) {
       if (stopped) break;
-      // 1. Check scheduled sync due (respect adaptive interval & cooldown, skip expired accounts)
+      // 1. Check scheduled sync due (respect platform-aware adaptive interval & cooldown, skip expired accounts)
       if (acc.status !== 'expired') {
+        const adaptiveMin = accountSyncIntervalMinutes({ platform: acc.platform, parcels: activeParcels, now: t });
         const adaptiveDue = (acc.lastAttemptAt || 0) + adaptiveMin * 60_000;
         const dueAt =
           acc.consecutiveFailures > 0 && acc.nextSyncAt > 0

@@ -9,9 +9,11 @@ import {
   findChromiumExecutable,
   safeDomClickByText,
 } from '../providers/browser-pool.mjs';
+import { JD_COOKIE_URLS } from '../providers/jd.mjs';
 import { MI_LOGIN_UA, miExchangeBrowserCookies, miResolveLoginUrl, serializeMiCredential } from '../providers/mi.mjs';
 
 const SESSION_IDLE_TIMEOUT = 5 * 60_000;
+const JD_AUTH_COOKIE_RE = /^(?:thor|light_key|pt_key|flash|ceshi3\.com|logining|_pst|pin|pinId|unick)$/i;
 
 export const BROWSER_LOGIN_PLATFORMS = {
   taobao: {
@@ -43,7 +45,8 @@ export const BROWSER_LOGIN_PLATFORMS = {
     loginUrl: 'https://passport.jd.com/new/login.aspx?ReturnUrl=https%3A%2F%2Forder.jd.com%2Fcenter%2Flist.action',
     viewport: { width: 1080, height: 720 },
     userAgent: DESKTOP_UA,
-    cookieUrls: ['https://jd.com', 'https://order.jd.com', 'https://api.m.jd.com', 'https://details.jd.com'],
+    persistentProfile: true,
+    cookieUrls: JD_COOKIE_URLS,
     allowedHosts: /(?:^|\.)(?:jd\.com|360buy\.com|jdpay\.com|jd\.hk)$/i,
     shortcuts: [
       { label: '扫码 / 短信登录', url: 'https://passport.jd.com/new/login.aspx?ReturnUrl=https%3A%2F%2Forder.jd.com%2Fcenter%2Flist.action' },
@@ -121,6 +124,27 @@ export function shouldAllowBrowserRequest(rawUrl, { isMainFrameNavigation = fals
   }
 }
 
+export function shouldDeferJdCapture({ url = '', nowMs = Date.now(), firstSeenAt = 0, landedAt = 0 } = {}) {
+  let host = '';
+  try {
+    host = new URL(url).hostname.toLowerCase();
+  } catch {
+    host = '';
+  }
+  // Never auto-finalize on JD security center (`aq.jd.com`) so user can complete verification
+  if (/(?:^|\.)aq\.jd\.com$/.test(host)) {
+    return { defer: true, landed: false };
+  }
+  if (/(?:^|\.)(?:passport|qq)\.jd\.com$/.test(host)) {
+    if (firstSeenAt > 0 && nowMs - firstSeenAt >= 5000) return { defer: false, landed: false };
+    return { defer: true, landed: false };
+  }
+  if (!landedAt || nowMs - landedAt < 1000) {
+    return { defer: true, landed: true };
+  }
+  return { defer: false, landed: true };
+}
+
 export function tryExtractCredential(platform, cookies = []) {
   const valid = cookies.filter((c) => c?.name && c?.value && (!c.expires || c.expires <= 0 || c.expires * 1000 > Date.now()));
   const names = new Set(valid.map((c) => c.name));
@@ -164,6 +188,9 @@ export function createWsScreencastManager({ store, browserPool, onAccountSaved, 
       await s.browserOrContext?.close().catch(() => {});
     } catch {
       // Ignore cleanup errors
+    } finally {
+      s.releaseInteractive?.();
+      s.releaseInteractive = null;
     }
   }
 
@@ -199,6 +226,9 @@ export function createWsScreencastManager({ store, browserPool, onAccountSaved, 
         await browserOrContext?.close().catch(() => {});
       } catch {
         // Ignore cleanup errors
+      } finally {
+        session.releaseInteractive?.();
+        session.releaseInteractive = null;
       }
       onAccountSaved?.(saved);
       setTimeout(() => closeSession(session.id), 1200);
@@ -208,7 +238,7 @@ export function createWsScreencastManager({ store, browserPool, onAccountSaved, 
     }
   }
 
-  async function inspectCookies(session) {
+  async function inspectCookies(session, { force = false } = {}) {
     if (session.completed) return false;
     try {
       const cookies = await session.context.cookies(session.cfg.cookieUrls);
@@ -222,6 +252,18 @@ export function createWsScreencastManager({ store, browserPool, onAccountSaved, 
       }
       const cookie = tryExtractCredential(session.platform, cookies);
       if (cookie) {
+        if (session.platform === 'jd' && !force) {
+          const currentTime = now();
+          session.credentialFirstSeenAt ||= currentTime;
+          const deferCheck = shouldDeferJdCapture({
+            url: session.page?.url?.() || '',
+            nowMs: currentTime,
+            firstSeenAt: session.credentialFirstSeenAt,
+            landedAt: session.landedAt || 0,
+          });
+          if (deferCheck.landed && !session.landedAt) session.landedAt = currentTime;
+          if (deferCheck.defer) return false;
+        }
         await finalizeLogin(session, cookie);
         return true;
       }
@@ -240,8 +282,10 @@ export function createWsScreencastManager({ store, browserPool, onAccountSaved, 
 
     const resolvedId = accountId || randomUUID();
     if (cfg.persistentProfile && browserPool?.isLocked(resolvedId)) {
-      fail(409, 'ACCOUNT_BUSY', '该账号正在后台同步中，请稍候几秒再试');
+      fail(409, 'ACCOUNT_BUSY', '该账号正在后台同步或另一登录窗口占用中，请稍候再试');
     }
+    const releaseInteractive =
+      cfg.persistentProfile && browserPool?.claimInteractive ? browserPool.claimInteractive(resolvedId) : () => {};
     const sessionId = randomUUID();
     const wsTicket = randomBytes(24).toString('base64url');
     const finalLabel = String(label || '').trim() || store.account(resolvedId)?.label || cfg.label;
@@ -278,8 +322,12 @@ export function createWsScreencastManager({ store, browserPool, onAccountSaved, 
         browserOrContext = browser;
       }
 
-      if (cfg.persistentProfile && accountId && store.account(accountId)?.status === 'expired') {
-        await context.clearCookies?.().catch(() => {});
+      if (cfg.persistentProfile && accountId) {
+        if (platform === 'jd') {
+          await context.clearCookies?.({ name: JD_AUTH_COOKIE_RE }).catch(() => {});
+        } else if (store.account(accountId)?.status === 'expired') {
+          await context.clearCookies?.().catch(() => {});
+        }
       }
 
       await context.addInitScript(
@@ -399,6 +447,9 @@ export function createWsScreencastManager({ store, browserPool, onAccountSaved, 
         completed: false,
         lastActiveAt: now(),
         pointerDown: false,
+        releaseInteractive,
+        credentialFirstSeenAt: 0,
+        landedAt: 0,
       };
 
       cdp.on('Page.screencastFrame', async ({ data, sessionId: frameId }) => {
@@ -443,6 +494,7 @@ export function createWsScreencastManager({ store, browserPool, onAccountSaved, 
       };
     } catch (err) {
       await browserOrContext?.close().catch(() => {});
+      releaseInteractive();
       throw err;
     }
   }
@@ -532,7 +584,7 @@ export function createWsScreencastManager({ store, browserPool, onAccountSaved, 
     }
 
     if (type === 'captureNow') {
-      const ok = await inspectCookies(session);
+      const ok = await inspectCookies(session, { force: true });
       if (!ok) {
         broadcastJson(session, { type: 'notice', message: '尚未检测到完整登录凭证，请先确认页面已完成登录' });
       }

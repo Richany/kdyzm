@@ -75,6 +75,11 @@ export function evaluateHealthOutcome({
   return { status: 'warning', consecutiveFailures: nextFailures, shouldAlertExpiry: false };
 }
 
+export function isOvernightCst(now = Date.now()) {
+  const cstHour = (new Date(now).getUTCHours() + 8) % 24;
+  return cstHour >= 23 || cstHour < 7;
+}
+
 /**
  * Compute adaptive sync interval in minutes from current active parcels.
  */
@@ -83,4 +88,21 @@ export function adaptiveSyncIntervalMinutes(parcels = []) {
   if (active.some((p) => p.status === 'delivering')) return 15;
   if (active.some((p) => p.status === 'arrived' || p.status === 'transit')) return 30;
   return 60;
+}
+
+/**
+ * Compute platform-aware adaptive sync interval in minutes.
+ * JD uses conservative intervals (especially overnight) because `api.m.jd.com` never rolls
+ * `thor` TTL forward and frequent polling risks shortening PC session lifetimes.
+ */
+export function accountSyncIntervalMinutes({ platform = '', parcels = [], now = Date.now() } = {}) {
+  const active = Array.isArray(parcels) ? parcels.filter((p) => !p.deleted && p.status !== 'picked') : [];
+  if (platform !== 'jd') {
+    return adaptiveSyncIntervalMinutes(active);
+  }
+  const jdActive = active.filter((p) => Array.isArray(p.sources) && p.sources.some((s) => s?.platform === 'jd'));
+  const overnight = isOvernightCst(now);
+  if (jdActive.some((p) => p.status === 'delivering')) return overnight ? 180 : 60;
+  if (jdActive.length > 0) return overnight ? 180 : 90;
+  return overnight ? 360 : 180;
 }

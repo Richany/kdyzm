@@ -92,7 +92,7 @@ export function createServer({
   publicDir,
   fetchImpl = fetch,
   now = Date.now,
-  version = '5.0.0',
+  version = '5.0.1',
 }) {
   const limiter = new RateLimiter(now);
   const sseClients = new Set();

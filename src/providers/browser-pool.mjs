@@ -42,6 +42,7 @@ function safeSegment(accountId) {
 export function createBrowserPool({ dataDir = '' } = {}) {
   const baseDir = dataDir ? join(dataDir, 'browser-profiles') : '';
   const queues = new Map();
+  const interactiveClaims = new Set();
 
   function profilePath(accountId) {
     if (!baseDir) return '';
@@ -49,11 +50,28 @@ export function createBrowserPool({ dataDir = '' } = {}) {
     return seg ? join(baseDir, seg) : '';
   }
 
+  function hasProfile(accountId) {
+    const dir = profilePath(accountId);
+    return Boolean(dir && existsSync(dir));
+  }
+
   function ensureProfilePath(accountId) {
     const dir = profilePath(accountId);
     if (!dir) return '';
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     return dir;
+  }
+
+  function claimInteractive(accountId) {
+    const key = safeSegment(accountId);
+    if (!key) return () => {};
+    interactiveClaims.add(key);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      interactiveClaims.delete(key);
+    };
   }
 
   async function withLock(accountId, fn) {
@@ -76,7 +94,7 @@ export function createBrowserPool({ dataDir = '' } = {}) {
 
   function isLocked(accountId) {
     const key = safeSegment(accountId);
-    return Boolean(key && queues.has(key));
+    return Boolean(key && (queues.has(key) || interactiveClaims.has(key)));
   }
 
   async function removeProfile(accountId) {
@@ -91,7 +109,7 @@ export function createBrowserPool({ dataDir = '' } = {}) {
     });
   }
 
-  return { baseDir, profilePath, ensureProfilePath, withLock, isLocked, removeProfile };
+  return { baseDir, profilePath, hasProfile, ensureProfilePath, claimInteractive, withLock, isLocked, removeProfile };
 }
 
 export function parseCookiePairs(cookieHeader = '') {

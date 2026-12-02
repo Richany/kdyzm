@@ -7,7 +7,7 @@ import { renderSettingsView } from './modules/settings-view.js';
 
 const state = {
   tab: 'parcels',
-  session: { initialized: true, authenticated: false, authMode: 'readonly', version: '5.0.0' },
+  session: { initialized: true, authenticated: false, authMode: 'readonly', version: '5.0.1' },
   parcels: [],
   accounts: [],
   filter: 'active',
@@ -78,7 +78,7 @@ function openAuthModal({ setupMode = false } = {}) {
 
 function updateChrome() {
   const verEl = document.getElementById('nav-version');
-  if (verEl) verEl.textContent = `v${state.session.version || '5.0.0'}`;
+  if (verEl) verEl.textContent = `v${state.session.version || '5.0.1'}`;
 
   const authBtn = document.getElementById('btn-auth-toggle');
   if (authBtn) {

@@ -8,7 +8,14 @@ import { AdminConfiguration } from '../src/store/config.mjs';
 import { Store } from '../src/store/db.mjs';
 import { createNotifier } from '../src/app/notifier.mjs';
 import { createScheduler } from '../src/app/scheduler.mjs';
-import { BROWSER_LOGIN_PLATFORMS, createWsScreencastManager, isPrivateOrLocalHost, shouldAllowBrowserRequest } from '../src/auth/ws-screencast.mjs';
+import {
+  BROWSER_LOGIN_PLATFORMS,
+  createWsScreencastManager,
+  isPrivateOrLocalHost,
+  shouldAllowBrowserRequest,
+  shouldDeferJdCapture,
+} from '../src/auth/ws-screencast.mjs';
+import { createBrowserPool } from '../src/providers/browser-pool.mjs';
 import { createServer } from '../src/api/server.mjs';
 import { createTaobaoQrAuth } from '../src/auth/taobao-qr.mjs';
 
@@ -79,7 +86,7 @@ test('HTTP API setup, readonly/auth cookies, bookmarklet, SMS add, and password 
     notifier,
     wsScreencast,
     publicDir: join(process.cwd(), 'public'),
-    version: '5.0.0',
+    version: '5.0.1',
   });
 
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -196,7 +203,7 @@ test('HTTP API setup, readonly/auth cookies, bookmarklet, SMS add, and password 
 
     // Version & Bearer token logout invalidation
     const healthJson = await (await fetch(`${base}/health`)).json();
-    assert.equal(healthJson.version, '5.0.0');
+    assert.equal(healthJson.version, '5.0.1');
     const loginBearer = await (
       await fetch(`${base}/v1/auth/login`, {
         method: 'POST',
@@ -260,7 +267,7 @@ test('GET /v1/identity-codes/cainiao strips refreshedCookie while persisting rot
     wsScreencast,
     publicDir: join(process.cwd(), 'public'),
     fetchImpl: mockFetch,
-    version: '5.0.0',
+    version: '5.0.1',
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -315,4 +322,59 @@ test('shouldAllowBrowserRequest allows platform CDNs while blocking SSRF and thi
   assert.equal(isPrivateOrLocalHost('localhost'), true);
   assert.equal(isPrivateOrLocalHost('172.17.0.1'), true);
   assert.equal(isPrivateOrLocalHost('static.pddpic.com'), false);
+
+  // JD persistent profile + expanded cookieUrls + redirect-settle guard
+  assert.equal(BROWSER_LOGIN_PLATFORMS.jd.persistentProfile, true);
+  assert.ok(BROWSER_LOGIN_PLATFORMS.jd.cookieUrls.includes('https://passport.jd.com'));
+  assert.ok(BROWSER_LOGIN_PLATFORMS.jd.cookieUrls.includes('https://home.jd.com'));
+  assert.ok(BROWSER_LOGIN_PLATFORMS.jd.cookieUrls.includes('https://m.jd.com'));
+
+  const baseNow = 1_700_000_000_000;
+  assert.equal(
+    shouldDeferJdCapture({ url: 'https://aq.jd.com/certified/index?p=1', nowMs: baseNow + 10_000, firstSeenAt: baseNow }).defer,
+    true,
+  );
+  assert.equal(
+    shouldDeferJdCapture({
+      url: 'http://passport.jd.com/relay/loginRelay?rurl=%2F%2Faq.jd.com%2Fcertified%2Findex',
+      nowMs: baseNow + 1500,
+      firstSeenAt: baseNow,
+    }).defer,
+    true,
+  );
+  assert.equal(
+    shouldDeferJdCapture({
+      url: 'http://passport.jd.com/relay/loginRelay?resultCode=1100',
+      nowMs: baseNow + 5200,
+      firstSeenAt: baseNow,
+    }).defer,
+    false,
+  );
+  assert.equal(
+    shouldDeferJdCapture({
+      url: 'https://order.jd.com/center/list.action',
+      nowMs: baseNow + 2000,
+      firstSeenAt: baseNow,
+      landedAt: 0,
+    }).defer,
+    true,
+  );
+  assert.equal(
+    shouldDeferJdCapture({
+      url: 'https://order.jd.com/center/list.action',
+      nowMs: baseNow + 3200,
+      firstSeenAt: baseNow,
+      landedAt: baseNow + 2000,
+    }).defer,
+    false,
+  );
+
+  // Interactive profile claims block concurrent background locks cleanly and release idempotently
+  const pool = createBrowserPool({ dataDir: '' });
+  assert.equal(pool.isLocked('jd-1'), false);
+  const rel = pool.claimInteractive('jd-1');
+  assert.equal(pool.isLocked('jd-1'), true);
+  rel();
+  rel();
+  assert.equal(pool.isLocked('jd-1'), false);
 });

@@ -6,7 +6,7 @@ const PLATFORM_META = {
   fengchao: { name: '丰巢', group: 'aggregator', desc: '免互踢主力 · 丰巢快递柜原生短信直连' },
   mi: { name: '小米快递聚合', group: 'aggregator', desc: '免互踢主力 · 绑定多个手机号全网查件' },
   taobao: { name: '淘宝', group: 'ecommerce', desc: '电商主力 · 补全商品名称/缩略图，可一键共用给菜鸟' },
-  jd: { name: '京东', group: 'ecommerce', desc: '电商订单 · 过滤秒送外卖，支持京东动态身份码' },
+  jd: { name: '京东', group: 'ecommerce', desc: '电商订单 · 过滤秒送外卖，支持京东动态身份码（推荐远程短信登录或粘贴电脑 Cookie）' },
   pdd: { name: '拼多多（推荐小号）', group: 'ecommerce', desc: '建议用小号关联大号手机号读多多驿站，防挤掉主号 App' },
 };
 
@@ -316,13 +316,18 @@ export function openAddAccountModal({ accounts = [], initialPlatform = 'cainiao'
             ${hasNativeQr ? `<button class="btn ${canReuseTb ? 'btn-soft' : 'btn-primary'}" id="act-native-qr">📱 淘宝 App 原生扫码登录（免开浏览器，推荐）</button>` : ''}
             ${isFengchao ? `<button class="btn btn-primary" id="act-fc-sms">💬 丰巢手机号短信验证登录</button>` : ''}
             ${!isFengchao ? `<button class="btn ${hasNativeQr ? '' : 'btn-primary'}" id="act-ws-browser">🖥️ 实时远程浏览器登录（20FPS 流畅拖拽）</button>` : ''}
-            ${['taobao', 'cainiao', 'jd', 'pdd'].includes(platform) ? `<button class="btn" id="act-bookmarklet">🔖 桌面浏览器书签一键同步</button>` : ''}
+            ${['taobao', 'cainiao', 'pdd'].includes(platform) ? `<button class="btn" id="act-bookmarklet">🔖 桌面浏览器书签一键同步</button>` : ''}
           </div>
           ${
             ['taobao', 'cainiao', 'jd', 'pdd'].includes(platform)
-              ? `<details>
-                  <summary class="muted" style="cursor:pointer">高级：手动粘贴 Cookie 字符串</summary>
+              ? `<details ${platform === 'jd' ? 'open' : ''}>
+                  <summary class="muted" style="cursor:pointer">高级：手动粘贴 Cookie 字符串${platform === 'jd' ? '（支持从电脑浏览器 F12 复制 HttpOnly thor）' : ''}</summary>
                   <div class="col" style="margin-top:8px">
+                    ${
+                      platform === 'jd'
+                        ? `<div class="muted" style="font-size:12px">提示：京东核心凭证（thor）带 HttpOnly 标记，书签无法读取；如容器扫码掉线较快，可在远程页点「短信登录」，或从电脑 Chrome/Edge 按 F12 → Network 复制请求头 Cookie 粘贴至此。</div>`
+                        : ''
+                    }
                     <textarea class="textarea mono" id="acc-raw-cookie" placeholder="粘贴完整 Cookie 字符串"></textarea>
                     <button class="btn btn-soft" id="act-raw-save">保存 Cookie</button>
                   </div>

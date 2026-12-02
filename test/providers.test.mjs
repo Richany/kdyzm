@@ -264,18 +264,70 @@ test('Mi getList uses application/json, AES-CBC body/response encryption, unesca
   assert.equal(res.parcels[1].platformStatus, 'signed');
 });
 
-test('JD filters flash delivery, detects expiry dual-probe, and PDD station + identity code works', async () => {
+test('JD filters flash delivery, uses desktop UA + eid token, runs lightweight heartbeat & SSO recovery, and detects expiry', async () => {
   assert.equal(isJdNonExpressOrder({ orderType: 4, statusInfo: { orderStateName: '配送中' } }), true);
   assert.equal(isJdNonExpressOrder({ orderType: 0, wareList: [{ name: '京东秒送鲜奶', wareType: 0 }], statusInfo: { orderStateName: '配送中' } }), true);
   assert.equal(isJdNonExpressOrder({ orderType: 0, wareList: [{ name: '显示器支架', wareType: 0 }], statusInfo: { orderStateName: '等待收货' } }), false);
 
+  // 1. Lightweight loginservice heartbeat avoids hitting pcorder_center_list and rotates Set-Cookie
+  const lightSeen = [];
+  const mockLightAlive = async (url, init) => {
+    lightSeen.push({ url: String(url), ua: init?.headers?.['User-Agent'] });
+    if (String(url).includes('passport.jd.com/loginservice.aspx')) {
+      return new Response('jsonpLogin({"Identity":{"IsAuthenticated":true,"Unick":"test","Name":"test"}})', {
+        status: 200,
+        headers: { 'set-cookie': 'thor=rotated_thor_2; Path=/' },
+      });
+    }
+    throw new Error(`Unexpected API hit during healthy lightweight keepalive: ${url}`);
+  };
+  const hbOk = await keepAliveJd('thor=old_thor_1; pin=u1', { fetchImpl: mockLightAlive });
+  assert.equal(hbOk.ok, true);
+  assert.equal(hbOk.outcome, 'ok');
+  assert.ok(hbOk.rotatedCookie.includes('thor=rotated_thor_2'));
+  assert.match(lightSeen[0].ua, /Macintosh/);
+
+  // 2. collectJd sends DESKTOP_UA + x-api-eid-token and retries once on ACCOUNT_EXPIRED when persistent SSO recovers
+  const seenApi = [];
+  let refreshedCookie = '';
+  const mockCollectRecover = async (url, init) => {
+    const u = new URL(String(url));
+    seenApi.push({
+      functionId: u.searchParams.get('functionId'),
+      eid: u.searchParams.get('x-api-eid-token'),
+      ua: init?.headers?.['User-Agent'],
+      cookie: init?.headers?.Cookie,
+    });
+    if (String(init?.headers?.Cookie || '').includes('thor=dead_thor')) {
+      return new Response(JSON.stringify({ code: 3 }), { status: 200 });
+    }
+    if (u.searchParams.get('functionId') === 'pcorder_center_list') {
+      return new Response(JSON.stringify({ code: '0', data: { orderList: [] } }), { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  };
+  const recoveredRes = await collectJd('thor=dead_thor; 3AB9D23F7A4B3CSS=eid_token_99', {
+    accountId: 'jd-acc-1',
+    fetchImpl: mockCollectRecover,
+    onCookieRefresh: (c) => {
+      refreshedCookie = c;
+    },
+    recoverImpl: async () => 'thor=fresh_thor_888; 3AB9D23F7A4B3CSS=eid_token_99',
+  });
+  assert.deepEqual(recoveredRes.parcels, []);
+  assert.ok(refreshedCookie.includes('thor=fresh_thor_888'));
+  assert.equal(seenApi[0].eid, 'eid_token_99');
+  assert.match(seenApi[0].ua, /Macintosh/);
+  assert.ok(!/iPhone|Android/i.test(seenApi[0].ua));
+
+  // 3. Real expired cookie still throws / reports auth_expired when recovery yields nothing
   const mockJd = async (url) => {
     if (String(url).includes('api.m.jd.com')) {
       return new Response(JSON.stringify({ code: 3 }), { status: 200 });
     }
     return new Response('', { status: 302, headers: { location: 'https://plogin.m.jd.com/login/login' } });
   };
-  const jdHb = await keepAliveJd('thor=expired', { fetchImpl: mockJd });
+  const jdHb = await keepAliveJd('thor=expired', { fetchImpl: mockJd, recoverImpl: async () => '' });
   assert.equal(jdHb.outcome, 'auth_expired');
 
   const mockPdd = async (url) => {

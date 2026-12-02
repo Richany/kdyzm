@@ -7,7 +7,13 @@ import { deriveParcelStatus } from '../src/core/status-engine.mjs';
 import { applyStationAliases, cleanStationName, isGenericStation } from '../src/core/station.mjs';
 import { findMatchingParcel, maskedTrackingMatches, mergeParcel } from '../src/core/merge-engine.mjs';
 import { parsePickupSms } from '../src/core/sms-parser.mjs';
-import { adaptiveSyncIntervalMinutes, evaluateHealthOutcome, planKeepAlive } from '../src/core/keepalive-plan.mjs';
+import {
+  accountSyncIntervalMinutes,
+  adaptiveSyncIntervalMinutes,
+  evaluateHealthOutcome,
+  isOvernightCst,
+  planKeepAlive,
+} from '../src/core/keepalive-plan.mjs';
 
 test('carrier normalization & inference', () => {
   assert.equal(normalizeWaybill(' yt 1234-5678 '), 'YT1234-5678');
@@ -149,4 +155,33 @@ test('keepalive plan & health outcome', () => {
   assert.equal(adaptiveSyncIntervalMinutes([{ status: 'delivering' }]), 15);
   assert.equal(adaptiveSyncIntervalMinutes([{ status: 'arrived' }]), 30);
   assert.equal(adaptiveSyncIntervalMinutes([]), 60);
+
+  const daytime = Date.parse('2026-12-02T04:00:00Z'); // 12:00 CST
+  const overnight = Date.parse('2026-12-01T19:00:00Z'); // 03:00 CST
+  assert.equal(isOvernightCst(daytime), false);
+  assert.equal(isOvernightCst(overnight), true);
+
+  const mixedParcels = [
+    { status: 'delivering', sources: [{ platform: 'cainiao' }] },
+    { status: 'arrived', sources: [{ platform: 'jd' }] },
+  ];
+  assert.equal(accountSyncIntervalMinutes({ platform: 'cainiao', parcels: mixedParcels, now: daytime }), 15);
+  assert.equal(accountSyncIntervalMinutes({ platform: 'jd', parcels: mixedParcels, now: daytime }), 90);
+  assert.equal(accountSyncIntervalMinutes({ platform: 'jd', parcels: mixedParcels, now: overnight }), 180);
+  assert.equal(
+    accountSyncIntervalMinutes({
+      platform: 'jd',
+      parcels: [{ status: 'delivering', sources: [{ platform: 'jd' }] }],
+      now: daytime,
+    }),
+    60,
+  );
+  assert.equal(
+    accountSyncIntervalMinutes({
+      platform: 'jd',
+      parcels: [{ status: 'delivering', sources: [{ platform: 'cainiao' }] }],
+      now: overnight,
+    }),
+    360,
+  );
 });

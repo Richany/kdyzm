@@ -52,6 +52,13 @@
   - 根因：丰巢 `/v1/account/secureCheckMobile` 返回 `code: 150100000, msg: "操作成功"`，携带分片公钥 `key1..key5` + `keyOrder` 与 `clientIp`（而非整段 `pubKey` / `ip`）；同时 `FENGCHAO_OP_CODE`、`type: '11'`、Android UA 及 POST query 传参均与真实协议不符，导致误报「丰巢手机号校验失败：操作成功」；此外待取查询接口返回 9 位业务成功码 `030100000`。
   - 改动：`src/providers/fengchao.mjs` 按 `keyOrder` 拼接分片公钥并读取 `clientIp`、`needSliderCode`，同步修正 `FENGCHAO_OP_CODE`、Android `User-Agent` 及 URL query 传参，并在 `isFcSuccess` 兼容 `/^\d{2}0100000$/` 成功码；`test/providers.test.mjs` 更新分片公钥、签名参数与 `030100000` 返回单测。
   - 验证：`npm test` **21/21 全绿**；重建并部署 `kdyzm:v5-local` 至内网 NAS，实机完成 6 大平台（菜鸟/丰巢/小米快递聚合/淘宝/京东/拼多多）全链路登录与同步验证，全部显示正常。
+- [x] **Step 14（`v5.0.1` 京东登录态长效性与稳定性优化）**：
+  - 根因：线上实测京东 PC 扫码 Cookie 约 8 小时后失效（`code: 3`），排查定位 3 点问题：(1) 远程登录用 `DESKTOP_UA` 而 `jd.mjs` 业务请求用 `MOBILE_UA`、身份码用 `ANDROID_MOBILE_UA`，设备指纹跨端分裂且漏传 `x-api-eid-token`；(2) 京东未开启持久化浏览器 Profile、未等待 `loginRelay` 跳回订单页即提前截断抓包且漏掉 `passport.jd.com` / `home.jd.com` / `m.jd.com` Cookie 域；(3) 京东跟随全局 15 分钟自适应频率高频轮询，且前端仍误导提示京东使用不支持 `HttpOnly thor` 的书签同步。
+  - 改动：
+    - `src/providers/jd.mjs`：全链路（订单采集、心跳、身份码）统一为 `DESKTOP_UA`，附带 `3AB9D23F7A4B3CSS`（`x-api-eid-token`）；`keepAliveJd` 改以轻量级 `passport.jd.com/loginservice.aspx` 为首选探活并仅在已鉴权时同步 `Set-Cookie`；新增 `recoverJdSession` 在失效前通过持久化浏览器尝试静默 SSO 续期；
+    - `src/auth/ws-screencast.mjs` & `src/providers/browser-pool.mjs`：为京东开启 `persistentProfile`、`JD_COOKIE_URLS` 完整域采集、`clearCookies` 仅清理鉴权字段保留设备指纹、新增 `shouldDeferJdCapture` 等待跳转落地防截断，并增加交互式会话 Profile 互斥锁；
+    - `src/core/keepalive-plan.mjs` & `src/app/scheduler.mjs`：新增 `accountSyncIntervalMinutes` 为京东设置独立降频周期（白天 60–90 分钟 / 夜间 3–6 小时）；
+    - `public/modules/accounts-view.js` & 版本升级至 **`5.0.1`**：隐藏对京东无效的书签按钮，补充 `HttpOnly` 手动粘贴指引与远程短信登录建议。
 
 ## 验收与发布状态
 - [x] 自动化测试（21/21）、依赖安全审计、CI 容器烟测、内网 NAS v5.0.0 六大平台全链路实机与浏览器验收全部完成。

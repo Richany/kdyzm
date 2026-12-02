@@ -111,5 +111,25 @@ test('scheduler tick skips premature sync when nextSyncAt is 0 or failure backof
   });
   await scheduler.tick();
   assert.equal(fengchaoCalls, 0);
+
+  // Case 3: JD uses its own conservative interval even when another platform has a delivering parcel (15m)
+  const jdAcc = store.saveAccount({
+    platform: 'jd',
+    label: '测试京东',
+    cookie: 'thor=test_thor_ok; pin=testpin',
+    enabled: true,
+  });
+  store.addManualParcel({ waybillNo: 'YT1122334455667', status: 'delivering', carrier: '圆通速递' });
+  store.updateAccount(acc.id, { lastAttemptAt: clock, nextSyncAt: clock + 60 * 60_000, consecutiveFailures: 0 });
+  store.updateAccount(jdAcc.id, {
+    lastAttemptAt: clock - 40 * 60_000,
+    lastSuccessAt: clock - 40 * 60_000,
+    lastKeepAliveAt: clock - 40 * 60_000,
+    nextSyncAt: clock + 140 * 60_000,
+    consecutiveFailures: 0,
+  });
+  await scheduler.tick();
+  assert.equal(fengchaoCalls, 0);
+  assert.equal(store.account(jdAcc.id).lastAttemptAt, clock - 40 * 60_000);
   store.close();
 });

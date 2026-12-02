@@ -287,12 +287,13 @@ export function createPddCollector({ browserPool }) {
           if (!orderSn || seenOrderSn.has(orderSn)) continue;
           seenOrderSn.add(orderSn);
           const prompt = asText(order.order_status_prompt || order.order_status_text || order.status_text);
-          if (/取消|关闭|退款|待付款|未支付|已签收|交易成功|交易完成/.test(prompt)) continue;
+          if (/取消|关闭|退款|退货|售后|待付款|未支付|已签收|交易成功|交易完成|已完成|已评价|拼单失败|拼单取消/.test(prompt)) continue;
 
           const goods = asList(order.order_goods);
           const title = goods.map((g) => asText(g?.goods_name || g?.goods_title)).filter(Boolean).join(' / ') || '拼多多商品';
           const image = normalizeImageUrl(firstText(goods[0], ['thumb_url', 'thumbUrl']));
           const track = asText(order.tracking_number);
+          if (!track && !prompt) continue;
           const status = /派送|配送/.test(prompt) ? 'delivering' : /待发货|未发货/.test(prompt) ? 'pending' : 'transit';
 
           browserParcels.push(

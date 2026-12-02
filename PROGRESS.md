@@ -59,6 +59,12 @@
     - `src/auth/ws-screencast.mjs` & `src/providers/browser-pool.mjs`：为京东开启 `persistentProfile`、`JD_COOKIE_URLS` 完整域采集、`clearCookies` 仅清理鉴权字段保留设备指纹、新增 `shouldDeferJdCapture` 等待跳转落地防截断，并增加交互式会话 Profile 互斥锁；
     - `src/core/keepalive-plan.mjs` & `src/app/scheduler.mjs`：新增 `accountSyncIntervalMinutes` 为京东设置独立降频周期（白天 60–90 分钟 / 夜间 3–6 小时）；
     - `public/modules/accounts-view.js` & 版本升级至 **`5.0.1`**：隐藏对京东无效的书签按钮，补充 `HttpOnly` 手动粘贴指引与远程短信登录建议。
+- [x] **Step 15（`v5.0.2` 渠道临时停用、京东×小米跨单号自动合并与待取状态分类优化）**：
+  - 根因：线上实测发现 3 类体验问题：(1) 前端账号卡片缺少临时停用开关，无法保留凭证暂停同步/掉线告警；(2) 小米快递聚合上报京东订单号（如 `3699...`）而京东渠道上报真实运单号（如 `JD027...`），导致同一快递裂成两张卡片；(3) 无取件码的京东服务站/驿站待取件在按驿站分组时因 `station` 为空误落入「在途 / 未分配驿站」，且部分极兔/中通网点揽收轨迹包含「已取件」被状态机误判为收件人 `signed`。
+  - 改动：
+    - `src/core/carrier.mjs` & `src/core/merge-engine.mjs` & `src/providers/{jd,mi,registry}.mjs`：引入 `altWaybills` 别名映射与 `preferPrimaryWaybill`（优先以 `JD...` 真实运单号为主单号），小米×京东任一先到均可双向无损合并；`Store.reconcileParcels()` 启动时自动幂等合并历史重复记录。
+    - `src/core/station.mjs` & `src/core/status-engine.mjs` & `src/core/models.mjs`：区分快递员/网点揽收「已取件」（`transit`）与收件人取件，补充无取件码服务站/自提到达规则与保守轨迹驿站提取，剔除占位废话轨迹。
+    - `src/store/db.mjs`、`src/api/server.mjs`、`public/{app.js,styles.css,modules/accounts-view.js,modules/parcels-view.js}`：补齐账号「停用/启用」按钮与停用后抑制红点/掉线横幅；前端修复无驿站 `arrived` 分组归类并按紧急度排序，新增独立「派送中」筛选标签，版本升级至 **`5.0.2`**。
 
 ## 验收与发布状态
 - [x] 自动化测试（21/21）、依赖安全审计、CI 容器烟测、内网 NAS v5.0.0 六大平台全链路实机与浏览器验收全部完成。

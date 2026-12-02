@@ -86,7 +86,7 @@ test('HTTP API setup, readonly/auth cookies, bookmarklet, SMS add, and password 
     notifier,
     wsScreencast,
     publicDir: join(process.cwd(), 'public'),
-    version: '5.0.1',
+    version: '5.0.2',
   });
 
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -183,6 +183,26 @@ test('HTTP API setup, readonly/auth cookies, bookmarklet, SMS add, and password 
     assert.equal(goodJson.account.id, jdExisting.id);
     assert.equal(store.cookie(jdExisting.id), 'thor=new_thor_456');
 
+    // Account disable & re-enable preserves credentials and exposes `enabled` in /v1/parcels
+    const toggleOff = await fetch(`${base}/v1/accounts/${encodeURIComponent(jdExisting.id)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ enabled: false }),
+    });
+    assert.equal(toggleOff.status, 200);
+    assert.equal((await toggleOff.json()).account.enabled, false);
+    assert.equal(store.cookie(jdExisting.id), 'thor=new_thor_456');
+    const parcelsListRes = await (await fetch(`${base}/v1/parcels`)).json();
+    const jdInParcels = parcelsListRes.accounts.find((a) => a.id === jdExisting.id);
+    assert.equal(jdInParcels?.enabled, false);
+    const toggleOn = await fetch(`${base}/v1/accounts/${encodeURIComponent(jdExisting.id)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ enabled: true }),
+    });
+    assert.equal(toggleOn.status, 200);
+    assert.equal((await toggleOn.json()).account.enabled, true);
+
     // Notification channel URL validation & summary masking
     const badNotify = await fetch(`${base}/v1/notifications`, {
       method: 'POST',
@@ -203,7 +223,7 @@ test('HTTP API setup, readonly/auth cookies, bookmarklet, SMS add, and password 
 
     // Version & Bearer token logout invalidation
     const healthJson = await (await fetch(`${base}/health`)).json();
-    assert.equal(healthJson.version, '5.0.1');
+    assert.equal(healthJson.version, '5.0.2');
     const loginBearer = await (
       await fetch(`${base}/v1/auth/login`, {
         method: 'POST',
@@ -267,7 +287,7 @@ test('GET /v1/identity-codes/cainiao strips refreshedCookie while persisting rot
     wsScreencast,
     publicDir: join(process.cwd(), 'public'),
     fetchImpl: mockFetch,
-    version: '5.0.1',
+    version: '5.0.2',
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;

@@ -436,6 +436,10 @@ export async function collectMi(credentialRaw, { fetchImpl = fetch, now = Date.n
       );
 
     let events = toMiEvents(row.details);
+    const extraIds = [
+      firstText(row, ['orderId', 'orderNo', 'waybillNo', 'logisticsNo']),
+      firstText(row?.info, ['orderId', 'waybillNo']),
+    ].filter(Boolean);
     const isSigned = stateNum === 107 || /已签收|订单完成|评价/.test(state);
     if (traceBudget > 0 && !pickupCode && !isSigned) {
       traceBudget--;
@@ -459,6 +463,8 @@ export async function collectMi(credentialRaw, { fetchImpl = fetch, now = Date.n
           },
           { fetchImpl, now },
         );
+        const detailExtraId = firstText(detail?.data, ['waybillNo', 'logisticsNo', 'orderId', 'mailNo']);
+        if (detailExtraId) extraIds.push(detailExtraId);
         const rawList =
           asList(detail?.data?.details).length
             ? asList(detail.data.details)
@@ -500,6 +506,7 @@ export async function collectMi(credentialRaw, { fetchImpl = fetch, now = Date.n
       normalizeIncomingRecord({
         sourceKey: `mi_${waybillNo}`,
         waybillNo,
+        altWaybills: extraIds,
         carrier,
         pickupCode,
         station,

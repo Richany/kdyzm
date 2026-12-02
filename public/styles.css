@@ -170,6 +170,8 @@ html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); f
   padding: 14px; box-shadow: var(--shadow-sm); display: flex; gap: 12px;
   cursor: pointer; transition: border-color 0.15s, transform 0.12s;
 }
+.parcel-card.card-arrived { border-left: 3.5px solid var(--green); }
+.parcel-card.card-delivering { border-left: 3.5px solid var(--amber); }
 .parcel-card:hover { border-color: var(--accent); }
 .parcel-thumb {
   width: 56px; height: 56px; border-radius: 12px; flex-shrink: 0;
@@ -212,6 +214,8 @@ html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); f
 .dot-warning { background: var(--amber); }
 .dot-expired { background: var(--red); }
 .dot-configured, .dot-syncing { background: var(--accent); }
+.dot-disabled { background: var(--text-3); }
+.card-disabled { opacity: 0.72; }
 
 /* Modals & Slide-over Drawers */
 .backdrop {

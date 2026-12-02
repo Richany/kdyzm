@@ -7,7 +7,7 @@ import { renderSettingsView } from './modules/settings-view.js';
 
 const state = {
   tab: 'parcels',
-  session: { initialized: true, authenticated: false, authMode: 'readonly', version: '5.0.1' },
+  session: { initialized: true, authenticated: false, authMode: 'readonly', version: '5.0.2' },
   parcels: [],
   accounts: [],
   filter: 'active',
@@ -78,7 +78,7 @@ function openAuthModal({ setupMode = false } = {}) {
 
 function updateChrome() {
   const verEl = document.getElementById('nav-version');
-  if (verEl) verEl.textContent = `v${state.session.version || '5.0.1'}`;
+  if (verEl) verEl.textContent = `v${state.session.version || '5.0.2'}`;
 
   const authBtn = document.getElementById('btn-auth-toggle');
   if (authBtn) {
@@ -91,7 +91,7 @@ function updateChrome() {
 
   const dot = document.getElementById('nav-expired-dot');
   if (dot) {
-    const hasExpired = state.accounts.some((a) => a.status === 'expired');
+    const hasExpired = state.accounts.some((a) => a.enabled !== false && a.status === 'expired');
     dot.classList.toggle('hidden', !hasExpired);
   }
 }

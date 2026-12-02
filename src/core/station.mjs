@@ -61,3 +61,34 @@ export function applyStationAliases(station, aliases = []) {
   }
   return cleaned;
 }
+
+const TRANSIT_HUB_RE = /(?:转运中心|分拨中心|集散中心|处理中心|中转场|营业部|分拣中心|网点)$/u;
+const PICKUP_STATION_KEYWORD_RE = /(?:服务站|驿站|快递柜|自提柜|代收点|快递超市|快递点|自提点|妈妈驿站|兔喜|菜鸟|丰巢|蜂巢|便民店|便利店|超市)/u;
+
+/**
+ * Conservatively extract a pickup station / locker name from trace events when the
+ * upstream API left `station` blank (e.g. JD `"在京东【利辛县巩店镇服务站】投递完成，请上门提货"`).
+ * Never extracts generic hubs such as `"xx转运中心"`.
+ */
+export function extractStationFromTrace(events = []) {
+  if (!Array.isArray(events) || events.length === 0) return '';
+  for (const ev of events.slice(0, 5)) {
+    const desc = String(ev?.description || '').trim();
+    if (!desc) continue;
+    const candidates = [];
+    const mJd = desc.match(/在(?:京东|菜鸟|丰巢|快递)?[【\[]([^】\]]{2,40})[】\]](?:投递完成|暂存|待取|等待|自提)/u);
+    if (mJd?.[1]) candidates.push(mJd[1]);
+    const mPut = desc.match(/(?:已放入|存放至|投递至|投递到|派送至|暂存至?|寄存在|送达至?)[【\[]([^】\]]{2,40})[】\]]/u);
+    if (mPut?.[1]) candidates.push(mPut[1]);
+    const mExplicit = desc.match(/[【\[]([^】\]]{2,40})[】\]]/u);
+    if (mExplicit?.[1] && PICKUP_STATION_KEYWORD_RE.test(mExplicit[1])) {
+      candidates.push(mExplicit[1]);
+    }
+    for (const raw of candidates) {
+      const cleaned = cleanStationName(raw);
+      if (!cleaned || isGenericStation(cleaned) || TRANSIT_HUB_RE.test(cleaned)) continue;
+      return cleaned;
+    }
+  }
+  return '';
+}

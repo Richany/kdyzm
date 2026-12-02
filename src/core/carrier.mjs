@@ -111,3 +111,50 @@ export function inferCarrierFromWaybill(waybillNo) {
   }
   return '';
 }
+
+/**
+ * Return true if `raw` looks like a pure numeric order ID (e.g. JD order ID `3699460000747704`
+ * reported by aggregators instead of `JD027...`).
+ */
+export function isPureNumericOrderId(raw) {
+  const norm = normalizeWaybill(raw);
+  return /^\d{10,18}$/.test(norm);
+}
+
+/**
+ * Extract cross-channel alias identifiers embedded in structured `sourceKey` values
+ * (such as `jd_<orderId>_<waybillNo>`).
+ */
+export function extractEmbeddedAltWaybills(sourceKey = '') {
+  const raw = String(sourceKey || '').trim();
+  if (!raw) return [];
+  const jdMatch = raw.match(/^jd_(\d{10,18})(?:_([A-Za-z0-9-]+))?$/i);
+  if (jdMatch) {
+    return [jdMatch[1], jdMatch[2]].map(normalizeWaybill).filter(Boolean);
+  }
+  return [];
+}
+
+/**
+ * Choose the higher-quality primary waybill between two candidates:
+ * unmasked beats masked, and carrier-prefixed tracking numbers (like `JD027...`)
+ * beat pure-digit order IDs (like `3699460000747704`).
+ */
+export function preferPrimaryWaybill(rawA, rawB) {
+  const a = normalizeWaybill(rawA);
+  const b = normalizeWaybill(rawB);
+  if (!a) return b;
+  if (!b) return a;
+  const aMasked = a.includes('*');
+  const bMasked = b.includes('*');
+  if (aMasked !== bMasked) return aMasked ? b : a;
+  if (!aMasked && !bMasked) {
+    const aCarrier = Boolean(inferCarrierFromWaybill(a));
+    const bCarrier = Boolean(inferCarrierFromWaybill(b));
+    if (aCarrier !== bCarrier) return aCarrier ? a : b;
+    const aNum = isPureNumericOrderId(a);
+    const bNum = isPureNumericOrderId(b);
+    if (aNum !== bNum) return aNum ? b : a;
+  }
+  return a;
+}
